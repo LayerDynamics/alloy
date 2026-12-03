@@ -19,16 +19,19 @@ not provide a multi-model registry or live model switching.
 
 ## Model support
 
-| Path | Available profiles |
-| --- | --- |
-| Guided `alloy start` | Pinned Qwen3-4B-4bit |
-| Direct native daemon | Qwen3-4B-4bit; Llama 3.1 8B in pinned 4-bit and 8-bit profiles |
-| Qualification-gated native profiles | Qwen3-14B/Coder, SmolLM3, Phi, Ministral, Gemma 3/4, Qwen3.5 and Ornith |
+| Path | Profiles | Source of the claim |
+| --- | --- | --- |
+| Guided `alloy start` | Pinned Qwen3-4B-4bit | [CLI default profile](../ts/cli/src/settings.ts) and [artifact selection](../ts/cli/src/model.ts) |
+| Direct native daemon | Qwen3-4B-4bit; Llama 3.1 8B in pinned 4-bit and 8-bit profiles | [Production boot gate](../crates/alloyd/src/boot.rs) |
+| Native implementation, qualification required for production | Qwen3-14B/Coder, SmolLM3, Phi, Ministral, Gemma 3/4, Qwen3.5 and Ornith | [Registered profiles and boot gate](../crates/alloyd/src/boot.rs), [native loader](../crates/engine/src/backends/qwen/loading.rs) and [qualification catalog check](../crates/alloyd/src/qualification.rs) |
 
 The gated profiles have native implementations, but production startup
 requires a packaged qualification catalog matching the source, model,
 host and measured context configuration. A family implementation or a passing
-unit test alone does not qualify a model. See the
+unit test alone does not qualify a model. The [14-profile fixture inventory](../scripts/ci/m3_native_numerical.py)
+names the required test paths; its presence is not a passing result. Check the
+profile's terminal matrix index, receipts and packaged catalog before claiming
+qualification. See the
 [native validation guide](../scripts/ci/README.md) and
 [direct daemon setup](api.md#run-the-daemon-directly).
 
