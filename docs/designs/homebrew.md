@@ -2,26 +2,23 @@
 
 ## Scope and availability
 
-Homebrew is Alloy's primary installation path on Apple Silicon. The first
-formula packages the existing CLI, daemon and unprivileged monitor together
-from one immutable Git commit. It is a development preview using the project's
-`0.1.0` version, not a claim that a tagged release or bottle has been published.
-The source change and the corresponding
-[tap formula](https://github.com/LayerDynamics/homebrew-alloy/blob/main/alloy.rb)
-must both merge before the public installation command works.
+The [Homebrew tap](https://github.com/LayerDynamics/homebrew-alloy/blob/main/alloy.rb)
+packages the CLI, daemon and unprivileged monitor together from a pinned source
+commit. It is a source-built development preview using version `0.1.0`. The tap's
+revision can differ from this repository's current source. Check the
+[releases page](https://github.com/LayerDynamics/alloy/releases) for tagged
+release availability.
 
-This brings a usable source formula forward from the distribution roadmap.
-It does not publish the reserved npm `alloyml` package or any Cargo package,
-create a daemon service, or complete release automation. Phase 1 acceptance
-is already [recorded separately](../acceptance/phase-1-exit-review.md).
-Publishing the telemetry privacy policy and operating a collection endpoint
-remain the existing prerequisites for a tagged emitting pre-release. This
-installation does not invent an endpoint or claim those prerequisites are met.
+Installation does not publish npm or Cargo packages, create a daemon service
+or download a model. A tagged release that emits telemetry still requires a
+published telemetry privacy policy and an operational collection endpoint.
+See the [telemetry design](telemetry.md) for that release requirement and the
+[Phase 1 review](../acceptance/phase-1-exit-review.md) for its validation record.
 
 ## User workflow
 
 Requires Homebrew, Apple Silicon, macOS 14 or newer, and Xcode 15 or newer with
-its command-line and Metal compiler tools. The initial source build compiles
+its command-line and Metal compiler tools. The source build compiles
 vendored MLX and can take several minutes. A missing compiler is an installation error with
 build diagnostics, not a reason to defer compilation until the first chat.
 

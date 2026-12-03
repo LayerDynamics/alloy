@@ -1,8 +1,8 @@
-# Alloy CI scripts
+# Native model validation
 
-## System Overview
+## What runs
 
-The M3 native matrix runs 14 pinned model profiles on one Mac. It runs one profile at a time, in numerical, behavioral, then qualification order. The GitHub workflow acquires the Mac lease around the entire matrix. For a direct matrix, numerical, or behavioral run, acquire the same lease with the wrapper. [Native observations workflow](../../.github/workflows/m3-native-observations.yaml) · [m3_native_matrix.py:run](./m3_native_matrix.py)
+The native validation matrix checks 14 pinned model profiles on one Mac. Each profile runs through numerical tests, behavioral tests and qualification before the next profile starts. The GitHub workflow acquires the Mac lease around the entire matrix. For a direct matrix, numerical, or behavioral run, acquire the same lease with the wrapper. [Native observations workflow](../../.github/workflows/m3-native-observations.yaml) · [m3_native_matrix.py:run](./m3_native_matrix.py)
 
 ## Watching a run
 
@@ -10,7 +10,7 @@ The M3 native matrix runs 14 pinned model profiles on one Mac. It runs one profi
 2. **Following a fixture.** The workflow writes to `~/.codex/artifacts/alloy/m3-native-ci/<run-id>-<attempt>/`. Under that directory, open `<fixture>.stdout` and `<fixture>.stderr` inside `<profile>-behavior/` for a behavioral test. For a numerical test, open `native-test.stdout` and `native-test.stderr` inside `<profile>-numerical/`. The behavior runner prints a fixture result when it finishes. A quiet log alone tells you nothing about whether its process is still alive. [m3_native_behavior.py:run_suite](./m3_native_behavior.py) · [m3_native_numerical.py:execute](./m3_native_numerical.py)
 3. **Reading the result.** In the run directory, read `index.json` for the overall matrix status and its per-profile errors. A scope that reaches finalization writes `receipt.pending` before renaming it to `receipt.json`. Invalid profile path fields can fail both scopes before either starts, leaving qualification without input receipts. The terminal index can therefore contain three failures for that profile and no receipt references. An interruption can leave a receipt pending or absent. If the matrix never publishes its final index, the overall result is unconfirmed. [m3_native_matrix.py:run_one](./m3_native_matrix.py) · [m3_native_matrix.py:qualify_profile](./m3_native_matrix.py) · [m3_native_numerical.py:pinned_run](./m3_native_numerical.py) · [m3_native_matrix.py:run](./m3_native_matrix.py)
 
-## Local Interface & Invariants
+## Run a validation command
 
 From the repository root, invoke a CLI entry point with `python3 -B scripts/ci/<script>.py`. Both single-profile runners require `--profile ID --candidate SHA --artifact MODEL_DIR --reference REF_FILE --output NEW_DIR`. Use the full Git commit ID for `SHA`.
 
@@ -24,11 +24,11 @@ From the repository root, invoke a CLI entry point with `python3 -B scripts/ci/<
 | [m3_native_package.py:publish](./m3_native_package.py) | Called by the matrix with `--package`. Builds a local release `alloyd` for profiles whose numerical, behavior and qualification results passed. A package may exist even when the overall matrix failed. Check its catalog for the included profiles. |
 | [m3_artifact_archive.py:main](./m3_artifact_archive.py) | `archive MATRIX_DIR` compresses large numerical JSON files after a terminal run. `restore MATRIX_DIR` verifies the archive and reconstructs the archived JSON payloads. |
 
-## Subdirectories & System Boundaries
+## Run from GitHub Actions
 
 Manually dispatch **M3 native observations** with `profile_paths` set to the absolute path of the inventory on the self-hosted arm64 Mac. The job checks out the selected SHA and has a 360-minute timeout. Once the step exports `M3_OUTPUT` to the workflow environment, the workflow attempts to upload evidence even after failure. It excludes the unpacked `package/` directory and, when packaging produced one, archives its contents as `native-package.tar.gz` to preserve file modes. An uploaded artifact can contain partial evidence. Check the workflow conclusion and the matrix index when interpreting it. [Native observations workflow](../../.github/workflows/m3-native-observations.yaml)
 
-## Global Invariants
+## Validation requirements
 
 - A successful pinned run starts and ends at the requested clean Git revision. The runner checks untracked files and submodules, validates manifest-listed model files and the reference digest, and uses an external Cargo target keyed by checkout path and candidate. For matrix and single-profile runs, the resolved output directory must be new, outside the checkout, and have an existing parent. [m3_native_numerical.py:verify_candidate](./m3_native_numerical.py) · [m3_native_numerical.py:pinned_run](./m3_native_numerical.py) · [m3_native_numerical.py:cargo_target](./m3_native_numerical.py)
 - A passing native fixture must exit successfully and report exactly one passing test with the requested name. A filtered run that executes zero tests fails this check. Qualification rechecks the recorded command, executable digest and output. [m3_native_numerical.py:require_single_pass](./m3_native_numerical.py) · [m3_native_qualification.py:native_pass](./m3_native_qualification.py)
@@ -44,7 +44,7 @@ Qualification verifies every fixture in the profile inventory and emits one beha
 
 For repeat local matrices, set `CARGO_TARGET_DIR` to the same external base to reuse eligible Cargo outputs for the same checkout path and commit. Without that setting, each matrix uses `<matrix-output>/native-builds` as its base, so a fresh output directory gets a separate build tree. The workflow shares `~/.codex/artifacts/alloy/m3-native-ci/cargo-target` across attempts. Under either base, the runner builds locked release targets in `m3-native/<checkout-path-hash>/<candidate>`, requires one matching executable, and rejects conflicting Metal libraries. [m3_native_numerical.py:cargo_target](./m3_native_numerical.py) · [m3_native_numerical.py:build](./m3_native_numerical.py) · [m3_native_numerical.py:metal_library](./m3_native_numerical.py) · [Native observations workflow](../../.github/workflows/m3-native-observations.yaml)
 
-## Global Side Effects
+## Packaging, archives and cleanup
 
 **Host lease.** The wrapper marks `/tmp/alloy-ci-mac-host.lock` dirty before launching a child. Outside GitHub Actions, lock tests can supply their own lock path. [mac_locked_step.py:main](./mac_locked_step.py)
 
@@ -56,7 +56,7 @@ For repeat local matrices, set `CARGO_TARGET_DIR` to the same external base to r
 
 **Restoring or retrying.** Keep the archive and manifest together. Restore verifies the archive and its members, requires existing destination parents inside the matrix, skips files whose bytes already match, and stops on a differing file. For a missing payload it creates `<filename>.pending` exclusively, verifies the restored bytes, then renames the file. An interrupted restore can leave that pending file in place and block a retry for that payload. [m3_artifact_archive.py:restore](./m3_artifact_archive.py)
 
-## System Verification
+## Test the validation scripts
 
 From the repository root, run these focused checks for the Python scripts. They exercise matrix accounting, evidence verification, packaging, archive round trips and host-lease behavior using test fixtures.
 
