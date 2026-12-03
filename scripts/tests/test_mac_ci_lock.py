@@ -395,10 +395,39 @@ class CollectorVerdictTest(unittest.TestCase):
 
     def test_new_launchd_service_prevents_lease_release(self):
         before = {1: "original", "launchd:gui/501:baseline": "baseline"}
-        after = {**before, "launchd:gui/501:ci-created": "ci-created"}
-        with patch.object(self.inspection, "runner_processes", return_value=after):
+        after = {**before, "launchd:gui/501:ci-created": "42"}
+        with patch.object(self.inspection, "runner_processes", return_value=after), \
+             patch.object(self.inspection, "_user_launchd_service", return_value=True):
             with self.assertRaisesRegex(RuntimeError, "ci-created"):
                 self.inspection.check_quiescence(before, settle_seconds=0)
+
+    def test_idle_and_system_managed_launchd_services_are_not_survivors(self):
+        class Result:
+            def __init__(self, output):
+                self.stdout = output
+                self.stderr = ""
+                self.returncode = 0
+        domain = "gui/501"
+        listing = ("gui/501 = {\n\tservices = {\n"
+                   "\t\t       0      0 \tcom.layerdynamics.alloy.broker.idle\n"
+                   "\t\t      42      - \tci-running\n\t}\n}\n")
+        with patch.object(self.inspection.os, "getuid", return_value=501), \
+             patch.object(self.inspection.subprocess, "run",
+                          side_effect=[Result(listing), Result(listing)]):
+            services = self.inspection._launchd_services()
+        self.assertNotIn(f"launchd:{domain}:com.layerdynamics.alloy.broker.idle", services)
+        self.assertEqual(services[f"launchd:{domain}:ci-running"], "42")
+        for detail in ("\tpath = /System/Library/LaunchAgents/apple.plist\n",
+                       "\tpath = (submitted by runningboardd.415)\n\tmanaged_by = com.apple.runningboard\n"):
+            with self.subTest(detail=detail), patch.object(
+                self.inspection.subprocess, "run", return_value=Result(detail)
+            ):
+                self.assertFalse(self.inspection._user_launchd_service("launchd:gui/501:unrelated"))
+        with patch.object(self.inspection.subprocess, "run",
+                          return_value=Result("\tpath = /private/tmp/ci-owned.plist\n")) as inspect:
+            self.assertTrue(self.inspection._user_launchd_service("launchd:gui/501:ci-running"))
+        self.assertEqual(inspect.call_args.args[0],
+                         ["/bin/launchctl", "print", "gui/501/ci-running"])
 
     def test_both_snapshots_must_show_no_new_or_reused_pids(self):
         from unittest.mock import patch

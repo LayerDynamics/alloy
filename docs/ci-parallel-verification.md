@@ -83,11 +83,12 @@ Mac acceptance uses `mac_locked_step.py --verify-clean-failure`. An ordinary
 failure with status 1–123 keeps its nonzero result and red GitHub check. The
 wrapper may release the host only after a bounded three-second settling
 period and two consecutive clear snapshots. Both snapshots must show no new
-surviving process in the runner's macOS resource coalition and no new launchd
-service in its GUI or user domain relative to the pre-step snapshot. Detached
-children, reused PIDs, cross-user descendants, new launchd services and failed
-inspection all prevent release. Unrelated processes outside the coalition do
-not block release.
+surviving process in the runner's macOS resource coalition and no newly running
+user-submitted launchd service in its GUI or user domain relative to the
+pre-step snapshot. Detached children, reused PIDs, cross-user descendants,
+running launchd services and failed inspection all prevent release. Idle
+registrations, Apple system agents and runningboard-managed apps do not count
+as CI processes.
 
 After verified cleanup, the wrapper records `alloy-ci-result` with the original
 exit code and `cleanup=verified`, then writes the clean lease under the lock.

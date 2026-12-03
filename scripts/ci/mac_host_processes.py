@@ -39,8 +39,8 @@ def _resource_coalition(pid):
 
 def _launchd_services():
     # launchctl bootstrap creates a fresh coalition, so a PID-only census can
-    # miss a service started by the step. Capture persistent service labels in
-    # both domains available to this unprivileged runner.
+    # miss a service started by the step. Capture running services in both
+    # domains; an idle, non-KeepAlive registration has no surviving process.
     services = {}
     for domain in (f"gui/{os.getuid()}", f"user/{os.getuid()}"):
         result = subprocess.run(["/bin/launchctl", "print", domain],
@@ -54,9 +54,36 @@ def _launchd_services():
             fields = line.split("\t")
             if len(fields) < 3 or not fields[-1].strip():
                 raise RuntimeError(f"Could not parse launchd service in {domain}: {line}")
+            try:
+                pid = int(fields[2].split()[0])
+            except (IndexError, ValueError):
+                raise RuntimeError(f"Could not parse launchd service PID in {domain}: {line}") from None
+            if pid == 0:
+                continue
             label = fields[-1].strip()
-            services[f"launchd:{domain}:{label}"] = label
+            services[f"launchd:{domain}:{label}"] = str(pid)
     return services
+
+
+def _user_launchd_service(key):
+    # The personal Mac also runs Apple agents and GUI apps. Their new services
+    # are not CI children. Inspect launchd's owning path, not a spoofable label.
+    target = key.removeprefix("launchd:").replace(":", "/", 1)
+    result = subprocess.run(["/bin/launchctl", "print", target],
+                            capture_output=True, text=True, timeout=5)
+    if result.returncode:
+        # A service may exit between the census and its detailed inspection.
+        if "Could not find service" in result.stdout + result.stderr:
+            return False
+        raise RuntimeError(f"Could not inspect launchd service {target}: {result.stderr.strip()}")
+    path = re.search(r"(?m)^\tpath = (.+)$", result.stdout)
+    if path is None:
+        raise RuntimeError(f"Could not identify launchd service origin: {target}")
+    if path.group(1).startswith("/System/Library/"):
+        return False
+    if re.search(r"(?m)^\tmanaged_by = com\.apple\.runningboard$", result.stdout):
+        return False
+    return True
 
 
 def runner_processes():
@@ -102,7 +129,9 @@ def check_quiescence(before, *, settle_seconds=3):
     clean_samples = 0
     while clean_samples < 2:
         after = runner_processes()
-        survivors = sorted((pid for pid, start in after.items() if before.get(pid) != start), key=str)
+        survivors = sorted((pid for pid, start in after.items()
+                            if before.get(pid) != start
+                            and (not isinstance(pid, str) or _user_launchd_service(pid))), key=str)
         if survivors:
             clean_samples = 0
             if time.monotonic() >= deadline:
