@@ -1,0 +1,50 @@
+{
+  "id": "gemma-4-12b-unified-4bit",
+  "artifact": {
+    "repository": "mlx-community/gemma-4-12B-4bit",
+    "revision": "7d7c99c4d1b1d2ec2b52e2c46821cef2fa22ce0c",
+    "files": [
+      {
+        "path": "config.json",
+        "bytes": 39970,
+        "sha256": "c2be62afb1fd8d64fccb813795b1ea852cf42819f39062141f29bfa81ac8b96f"
+      },
+      {
+        "path": "model-00001-of-00003.safetensors",
+        "bytes": 5343482389,
+        "sha256": "42a57bc319e97a08bc3c03aa2656707faf3d1eb356fd84d0598fbb7c42ff1a1a"
+      },
+      {
+        "path": "model-00002-of-00003.safetensors",
+        "bytes": 5315166368,
+        "sha256": "752b626c8f161930c79a84fe2bdb1c7f00b29d3d43770b05a2f7d10c055614c2"
+      },
+      {
+        "path": "model-00003-of-00003.safetensors",
+        "bytes": 329123819,
+        "sha256": "ea448e7c50bfb1000114477d66559ffd85a748f92dda49352c807c047af45844"
+      },
+      {
+        "path": "model.safetensors.index.json",
+        "bytes": 135330,
+        "sha256": "b87c93774de5d13ca9d0e21b045793e42e5df032fb5e7622212524f56f9695f2"
+      },
+      {
+        "path": "processor_config.json",
+        "bytes": 868,
+        "sha256": "016a1db9c4f41ea0c61919c46855ea5e7c45c6e4ae4bfbedfb5b6bed79a2fe92"
+      },
+      {
+        "path": "tokenizer.json",
+        "bytes": 32170070,
+        "sha256": "2e7ad99fe28ec40cd28867fbe6c65c1ec92ce18051c4fdb8eccad32e16989ada"
+      },
+      {
+        "path": "tokenizer_config.json",
+        "bytes": 1533,
+        "sha256": "be14c0390e941220070bf5c57589899a9dcd1aef54be6c2c30de0afb226bf2cc"
+      }
+    ]
+  },
+  "qualification_status": "unqualified"
+}
