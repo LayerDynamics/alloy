@@ -70,3 +70,22 @@ Run the same checks without pushing:
 ```bash
 bash scripts/hooks/pre-push </dev/null
 ```
+
+### Report pull request checks
+
+Use the repository's Actions status check before reporting CI on a PR. Pass
+the run ID for **each** required workflow; it reads the PR head, the exact run
+attempt, every job conclusion and the first failed step. A completed failed job
+is reported immediately even when another job keeps the workflow in progress.
+
+```bash
+python3 -B scripts/ci/actions_status.py --pr 120 \
+  --run 47097664750 --run 47097664776
+```
+
+The command prints JSON and exits 0 only when every supplied run succeeded on
+the current PR head. Exit 1 means a failed job or stale head; 2 means status
+could not be established; 3 means a run is still in progress or has another
+non-success conclusion. To inspect a
+historical attempt, add `--attempt RUN_ID:ATTEMPT`; never describe the latest
+attempt's workflow conclusion as the earlier attempt's result.
