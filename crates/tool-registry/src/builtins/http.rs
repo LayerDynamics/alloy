@@ -1,5 +1,6 @@
 //! Scoped GET/HEAD with explicit origin/address policy and owned blocking I/O.
 //! No ambient DNS, proxies, automatic redirects, cookies or credentials are used.
+//! Manually followed redirects must resolve to the exact invocation-bound URL.
 //! The daemon supplies pinned addresses, body/URL limits and a maximum exchange
 //! duration. Cancellation is cooperative; in-flight blocking I/O is bounded by
 //! min(remaining execution deadline, configured exchange duration). A slow valid
@@ -139,7 +140,7 @@ impl HttpDestination {
 pub struct HttpReport {
     /// Final HTTP status; 4xx/5xx are complete responses but tool error outcomes.
     pub status: u16,
-    /// Complete final URL after all policy-checked redirects.
+    /// Complete final URL after all exact-authorized redirects.
     pub final_url: String,
     /// Number of attempted network exchanges.
     pub requests_attempted: u32,
@@ -159,7 +160,8 @@ pub struct HttpScope {
 }
 impl HttpScope {
     /// Configure origin/address allowlists and nonzero body, URL and exchange
-    /// limits. Zero redirects permits only the initial response without following.
+    /// limits. Zero redirects permits only the initial response without following;
+    /// positive limits permit only redirects back to the exact requested URL.
     pub fn new(
         destinations: Vec<HttpDestination>,
         max_redirects: u32,
@@ -292,6 +294,12 @@ impl HttpScope {
                 let next = parse_url(joined.as_str())?;
                 if current.scheme() == "https" && next.scheme() != "https" {
                     return Err(HttpError::Policy("TLS downgrade rejected"));
+                }
+                // The receipt and any human approval bind the initial invocation's
+                // exact URL. A different target needs a new policy decision rather
+                // than inheriting authority from origin-level transport scope.
+                if next.as_str() != request.url.as_str() {
+                    return Err(HttpError::Policy("redirect target not authorized"));
                 }
                 self.destination(&next)?;
                 context.check()?;
