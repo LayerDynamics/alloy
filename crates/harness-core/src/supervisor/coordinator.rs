@@ -295,8 +295,12 @@ impl<E: Engine> Supervisor<E> {
                 .and_then(|request| request.with_expected_render(rendered.clone()))
                 .map_err(HarnessError::from)?;
 
+            // The pinned 27B profile can spend over two minutes authenticating
+            // and loading its cold checkpoint before the first text event.
+            // Reuse the bounded long-prefill allowance for that first event;
+            // subsequent decode events keep the ordinary inter-event limit.
             let first_token_deadline = Instant::now()
-                + if rendered.token_count() > 8192 {
+                + if rendered.token_count() > 8192 || profile_id == "qwen3.8-27b-4bit" {
                     LONG_PREFILL_TIMEOUT
                 } else {
                     TURN_TIMEOUT

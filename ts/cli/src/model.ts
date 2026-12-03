@@ -331,10 +331,14 @@ export async function inspectModel(directory: string, options: InspectModelOptio
 export async function discoverModels(options: { home?: string; configured?: string; env?: NodeJS.ProcessEnv } = {}): Promise<ModelInspection[]> {
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
+  const externalRoot = process.platform === "darwin" && options.home === undefined
+    ? "/Volumes/defdisk/alloy-omlx-models" : undefined;
   const candidates = [
     { value: options.configured, explicit: true },
     { value: env.ALLOY_QWEN3_ARTIFACT, explicit: true },
+    { value: env.ALLOY_MODELS_ROOT && path.join(env.ALLOY_MODELS_ROOT, `alloy-${STARTER_MODEL.profile}`), explicit: true },
     { value: path.join(home, ".alloy", "models", STARTER_MODEL.profile), explicit: false },
+    { value: externalRoot && path.join(externalRoot, `alloy-${STARTER_MODEL.profile}`), explicit: false },
     { value: path.join(home, "alloy-omlx-models", `alloy-${STARTER_MODEL.profile}`), explicit: false },
   ];
   const seen = new Set<string>();

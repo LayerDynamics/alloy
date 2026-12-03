@@ -6,7 +6,7 @@
 # failure, never a tiny-model or CPU substitute.
 #
 # Optional environment:
-#   ALLOY_M9_MODELS_ROOT       default: $HOME/alloy-omlx-models
+#   ALLOY_M9_MODELS_ROOT       default: ALLOY_MODELS_ROOT, then mounted defdisk, then $HOME/alloy-omlx-models
 #   ALLOY_M9_MODEL_A_DIR       default: $root/alloy-qwen3-4b-4bit
 #   ALLOY_M9_MODEL_B_DIR       default: $root/alloy-qwen3-14b-4bit
 #   ALLOY_M9_EXPECTED_COMMIT   exact clean checkout HEAD by default
@@ -37,7 +37,14 @@ if [[ -n "$(git -C "$source_root" status --porcelain=v1 --untracked-files=normal
     exit 2
 fi
 
-models_root="${ALLOY_M9_MODELS_ROOT:-$HOME/alloy-omlx-models}"
+models_root="${ALLOY_M9_MODELS_ROOT:-${ALLOY_MODELS_ROOT:-}}"
+if [[ -z "$models_root" ]]; then
+    if [[ -d /Volumes/defdisk/alloy-omlx-models ]]; then
+        models_root=/Volumes/defdisk/alloy-omlx-models
+    else
+        models_root="$HOME/alloy-omlx-models"
+    fi
+fi
 export ALLOY_M9_MODEL_A_DIR="${ALLOY_M9_MODEL_A_DIR:-$models_root/alloy-qwen3-4b-4bit}"
 export ALLOY_M9_MODEL_B_DIR="${ALLOY_M9_MODEL_B_DIR:-$models_root/alloy-qwen3-14b-4bit}"
 for model_dir in "$ALLOY_M9_MODEL_A_DIR" "$ALLOY_M9_MODEL_B_DIR"; do

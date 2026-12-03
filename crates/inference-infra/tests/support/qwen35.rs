@@ -9,6 +9,14 @@ use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf};
 
 pub fn load(profile: &Value, artifact_env: &str) -> (Qwen35Config, Qwen35Weights) {
+    load_with_limit(profile, artifact_env, 8 * 1024 * 1024 * 1024)
+}
+
+pub fn load_with_limit(
+    profile: &Value,
+    artifact_env: &str,
+    max_weight_bytes: usize,
+) -> (Qwen35Config, Qwen35Weights) {
     let root = PathBuf::from(std::env::var_os(artifact_env).expect("artifact"))
         .canonicalize()
         .unwrap();
@@ -28,8 +36,8 @@ pub fn load(profile: &Value, artifact_env: &str) -> (Qwen35Config, Qwen35Weights
     load_verified(
         &root,
         LoadOptions {
-            max_file_bytes: 8 * 1024 * 1024 * 1024,
-            max_weight_bytes: 8 * 1024 * 1024 * 1024,
+            max_file_bytes: max_weight_bytes,
+            max_weight_bytes,
         },
         &CheckpointVerification {
             sha256: &pins,

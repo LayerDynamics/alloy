@@ -140,6 +140,28 @@ impl PluginHost {
         )
     }
 
+    /// Start with additional protected executables and an explicitly selected
+    /// absolute macOS pipe-helper path. This supports callers whose helper is
+    /// not a sibling of the current executable.
+    pub fn start_with_protected_executables_and_helper(
+        configs: Vec<PluginConfig>,
+        protected_executables: &[PathBuf],
+        limits: Limits,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        helper: &std::path::Path,
+    ) -> Result<Self, HostError> {
+        Self::start_inner(
+            configs,
+            protected_executables,
+            limits,
+            deadline,
+            cancel,
+            Some(helper),
+            false,
+        )
+    }
+
     /// Start with an explicitly selected absolute macOS pipe-helper path.
     /// The operator is responsible for protecting the helper and its parents.
     pub fn start_with_helper(
@@ -149,15 +171,7 @@ impl PluginHost {
         cancel: &CancellationToken,
         helper: &std::path::Path,
     ) -> Result<Self, HostError> {
-        Self::start_inner(
-            configs,
-            &[],
-            limits,
-            deadline,
-            cancel,
-            Some(helper),
-            false,
-        )
+        Self::start_inner(configs, &[], limits, deadline, cancel, Some(helper), false)
     }
 
     /// Start on macOS with supervisor exit statuses owned by the embedding
@@ -211,13 +225,8 @@ impl PluginHost {
             }
         }
         // Validate all sandbox write grants before starting any plugin.
-        let helper = spawn::prepare_helper(
-            &configs,
-            protected_executables,
-            helper,
-            deadline,
-            cancel,
-        )?;
+        let helper =
+            spawn::prepare_helper(&configs, protected_executables, helper, deadline, cancel)?;
         let mut host = Self {
             plugins: Vec::new(),
             limits,

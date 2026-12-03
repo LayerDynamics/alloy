@@ -270,7 +270,10 @@ export class Acceptance {
     this.socket = path.join(this.runtime, "daemon.sock");
     this.db = path.join(this.output, "sessions.sqlite");
     this.cache = path.join(this.output, "kv-cache");
-    this.artifact = path.resolve(process.env.ALLOY_QWEN3_ARTIFACT || path.join(os.homedir(), "alloy-omlx-models/alloy-qwen3-4b-4bit"));
+    const modelRoot = process.env.ALLOY_MODELS_ROOT ||
+      (process.platform === "darwin" && fs.existsSync("/Volumes/defdisk/alloy-omlx-models")
+        ? "/Volumes/defdisk/alloy-omlx-models" : path.join(os.homedir(), "alloy-omlx-models"));
+    this.artifact = path.resolve(process.env.ALLOY_QWEN3_ARTIFACT || path.join(modelRoot, "alloy-qwen3-4b-4bit"));
     this.corpus = path.join(ROOT, "bench/corpus/models.json");
     this.expectedCommit = process.env.ALLOY_E2E_EXPECTED_COMMIT;
     this.metadata = { test: testName, status: "running", started_at: new Date().toISOString(), candidate_checkout: ROOT, expected_commit: this.expectedCommit, node: process.version, artifact_path: this.artifact, database: this.db, ssd_cache: this.cache };

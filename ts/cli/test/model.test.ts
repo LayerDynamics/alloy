@@ -200,6 +200,10 @@ test("discovery checks only bounded known paths, deduplicates them, and retains 
   assert.match(models[0]!.errors.join(" "), /does not exist/);
   assert.equal(models.every((model) => !model.verified), true);
   assert.deepEqual(await discoverModels({ home: path.join(home, "empty-home"), env: {} }), []);
+  const externalRoot = path.join(home, "external-models");
+  await fs.mkdir(path.join(externalRoot, `alloy-${STARTER_MODEL.profile}`), { recursive: true });
+  const externalModels = await discoverModels({ home: path.join(home, "empty-home"), env: { ALLOY_MODELS_ROOT: externalRoot } });
+  assert.deepEqual(externalModels.map((model) => model.path), [path.join(externalRoot, `alloy-${STARTER_MODEL.profile}`)]);
 });
 
 test("explicit download streams all exact-revision files and publishes a complete stable alias", async (t) => {

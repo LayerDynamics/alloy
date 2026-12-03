@@ -373,12 +373,14 @@ fn plugin_protected_executable_audit_rejects_overlap_and_allows_disjoint() {
         write_trees: vec![plugin.cwd.clone()],
     };
     let cancel = CancellationToken::default();
-    let error = PluginHost::start_with_protected_executables(
+    let helper = Path::new(env!("CARGO_BIN_EXE_alloy-plugin-pipe-helper"));
+    let error = PluginHost::start_with_protected_executables_and_helper(
         vec![plugin.clone()],
         &[overlapping_shell],
         limits(),
         deadline(),
         &cancel,
+        helper,
     )
     .err()
     .expect("plugin write tree covered a protected shell executable");
@@ -388,21 +390,17 @@ fn plugin_protected_executable_audit_rejects_overlap_and_allows_disjoint() {
     );
     assert!(!plugin.cwd.join("events").exists());
 
-    let mut host = PluginHost::start_with_protected_executables(
+    let mut host = PluginHost::start_with_protected_executables_and_helper(
         vec![plugin],
         &[disjoint_shell],
         limits(),
         deadline(),
         &cancel,
+        helper,
     )
     .unwrap();
     let outcome = host.before(&invocation(), deadline(), &cancel);
-    assert_eq!(
-        outcome.decision,
-        Decision::Allow,
-        "{:?}",
-        outcome.receipts
-    );
+    assert_eq!(outcome.decision, Decision::Allow, "{:?}", outcome.receipts);
 }
 
 #[cfg(target_os = "macos")]
