@@ -123,7 +123,8 @@ impl PluginHost {
     /// sandboxed plugin write grant. Use this when hooks run before those
     /// executables are launched outside the plugin sandbox. With sandbox write
     /// grants, script interpreters and their symlink entries are protected too;
-    /// dynamic `env` shebangs require a direct absolute interpreter instead.
+    /// dynamic `env` shebangs and optional interpreter arguments are rejected.
+    /// Use a direct absolute interpreter and put script options in its body.
     pub fn start_with_protected_executables(
         configs: Vec<PluginConfig>,
         protected_executables: &[PathBuf],

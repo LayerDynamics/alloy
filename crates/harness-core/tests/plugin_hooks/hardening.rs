@@ -450,6 +450,7 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
         "symlink",
         "ancestor-symlink",
         "env",
+        "argument",
         "relative",
         "cycle",
         "long",
@@ -476,7 +477,8 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
                 symlink("/bin", &link).unwrap();
                 format!("#!{}/sh\n", link.display())
             }
-            "env" => "#!/usr/bin/env sh\n".into(),
+            "env" => "#!/usr/bin/env\n".into(),
+            "argument" => format!("#!/bin/sh {}\n", interpreter.display()),
             "relative" => "#!relative-interpreter\n".into(),
             "cycle" => format!("#!{}\n", script.display()),
             "long" => format!("#!{}\n", "x".repeat(4096)),

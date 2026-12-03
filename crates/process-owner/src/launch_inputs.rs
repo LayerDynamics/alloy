@@ -67,10 +67,19 @@ pub(super) fn collect(
                 .iter()
                 .position(|&byte| byte == b'\n')
                 .ok_or_else(|| invalid("script interpreter header missing or too long"))?;
-            let interpreter = header[2..end]
+            let mut fields = header[2..end]
                 .split(u8::is_ascii_whitespace)
-                .find(|part| !part.is_empty())
+                .filter(|part| !part.is_empty());
+            let interpreter = fields
+                .next()
                 .ok_or_else(|| invalid("script interpreter missing"))?;
+            // An optional argument can itself select another script or a dynamic
+            // launcher. Its meaning depends on the interpreter; do not guess.
+            if fields.next().is_some() {
+                return Err(invalid(
+                    "script interpreter arguments are not supported with plugin write grants",
+                ));
+            }
             current = PathBuf::from(OsStr::from_bytes(interpreter));
             if depth + 1 == MAX_CHAIN {
                 return Err(invalid("script interpreter chain exceeds limit"));
