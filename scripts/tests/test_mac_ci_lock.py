@@ -1,4 +1,5 @@
 import os
+import errno
 import pathlib
 import signal
 import subprocess
@@ -349,7 +350,7 @@ class CollectorVerdictTest(unittest.TestCase):
                     log.write_text(output)
                     self.assertEqual(self.collector.libtest_failed(command, status, log), expected)
 
-    def test_same_user_background_process_does_not_block_ci_cleanup(self):
+    def test_unrelated_process_does_not_block_ci_cleanup(self):
         class Probe:
             pid = 99
             returncode = 0
@@ -368,12 +369,14 @@ class CollectorVerdictTest(unittest.TestCase):
         coalitions = {10: 7, 11: 8, 12: 7}
         with patch.object(self.inspection.sys, "platform", "darwin"), \
              patch.object(self.inspection.os, "getpid", return_value=10), \
-             patch.object(self.inspection.subprocess, "Popen", return_value=Probe()), \
+             patch.object(self.inspection.subprocess, "Popen", return_value=Probe()) as ps, \
+             patch.object(self.inspection, "_launchd_services", return_value={}), \
              patch.object(self.inspection, "_resource_coalition",
                           side_effect=coalitions.__getitem__):
             before = self.inspection.runner_processes()
         self.assertEqual(set(before), {10, 12})
         self.assertNotIn(11, before)
+        self.assertEqual(ps.call_args.args[0][:2], ["/bin/ps", "-A"])
 
     def test_failed_coalition_inspection_keeps_lease_dirty(self):
         with patch.object(self.inspection.sys, "platform", "darwin"), \
@@ -381,6 +384,21 @@ class CollectorVerdictTest(unittest.TestCase):
                           side_effect=OSError("coalition unavailable")):
             with self.assertRaisesRegex(OSError, "coalition unavailable"):
                 self.inspection.runner_processes()
+
+    def test_exited_pid_and_zero_coalition_are_handled_separately(self):
+        with patch.object(self.inspection, "_proc_pidinfo", return_value=lambda *_: -1), \
+             patch.object(self.inspection.ctypes, "get_errno", return_value=errno.ESRCH):
+            self.assertIsNone(self.inspection._resource_coalition(20))
+        with patch.object(self.inspection, "_proc_pidinfo", return_value=lambda *_: 40):
+            with self.assertRaisesRegex(OSError, "missing resource coalition"):
+                self.inspection._resource_coalition(20)
+
+    def test_new_launchd_service_prevents_lease_release(self):
+        before = {1: "original", "launchd:gui/501:baseline": "baseline"}
+        after = {**before, "launchd:gui/501:ci-created": "ci-created"}
+        with patch.object(self.inspection, "runner_processes", return_value=after):
+            with self.assertRaisesRegex(RuntimeError, "ci-created"):
+                self.inspection.check_quiescence(before, settle_seconds=0)
 
     def test_both_snapshots_must_show_no_new_or_reused_pids(self):
         from unittest.mock import patch

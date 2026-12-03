@@ -110,7 +110,21 @@ class CiPartitionTest < Minitest::Test
     host_lock = core_steps.index { |step| step["name"] == "Host lock regression" }
     assert_operator initialized, :<, host_lock
     assert_equal "bash", core_steps.fetch(initialized).fetch("shell")
-    assert_includes core_steps.fetch(initialized).fetch("run"), '"$evidence/workflow.txt"'
+    Dir.mktmpdir do |runner_temp|
+      environment = {
+        "RUNNER_TEMP" => runner_temp,
+        "GITHUB_RUN_ID" => "12345",
+        "GITHUB_RUN_ATTEMPT" => "2",
+        "CI_CANDIDATE" => "a" * 40,
+        "GITHUB_SERVER_URL" => "https://github.com",
+        "GITHUB_REPOSITORY" => "LayerDynamics/alloy"
+      }
+      _out, err, status = Open3.capture3(environment, "bash", "-c", core_steps.fetch(initialized).fetch("run"))
+      assert status.success?, err
+      evidence = File.join(runner_temp, "approval-storage-evidence-12345-2-macos", "workflow.txt")
+      assert File.file?(evidence), "early approval/storage provenance was not written"
+      assert_includes File.read(evidence), "candidate=#{environment.fetch('CI_CANDIDATE')}"
+    end
     collector = File.read(File.expand_path("../plugin_acceptance.sh", __dir__))
     assert_includes collector, "gate all-targets cargo test --locked -p harness-core --all-targets"
     assert_includes collector, "gate doctests cargo test --locked -p harness-core --doc"
