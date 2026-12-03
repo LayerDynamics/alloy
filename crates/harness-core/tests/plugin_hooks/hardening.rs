@@ -397,12 +397,7 @@ fn plugin_protected_executable_audit_rejects_overlap_and_allows_disjoint() {
     )
     .unwrap();
     let outcome = host.before(&invocation(), deadline(), &cancel);
-    assert_eq!(
-        outcome.decision,
-        Decision::Allow,
-        "{:?}",
-        outcome.receipts
-    );
+    assert_eq!(outcome.decision, Decision::Allow, "{:?}", outcome.receipts);
 }
 
 #[cfg(target_os = "macos")]

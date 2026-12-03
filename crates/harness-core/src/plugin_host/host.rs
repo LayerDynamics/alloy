@@ -149,15 +149,7 @@ impl PluginHost {
         cancel: &CancellationToken,
         helper: &std::path::Path,
     ) -> Result<Self, HostError> {
-        Self::start_inner(
-            configs,
-            &[],
-            limits,
-            deadline,
-            cancel,
-            Some(helper),
-            false,
-        )
+        Self::start_inner(configs, &[], limits, deadline, cancel, Some(helper), false)
     }
 
     /// Start on macOS with supervisor exit statuses owned by the embedding
@@ -211,13 +203,8 @@ impl PluginHost {
             }
         }
         // Validate all sandbox write grants before starting any plugin.
-        let helper = spawn::prepare_helper(
-            &configs,
-            protected_executables,
-            helper,
-            deadline,
-            cancel,
-        )?;
+        let helper =
+            spawn::prepare_helper(&configs, protected_executables, helper, deadline, cancel)?;
         let mut host = Self {
             plugins: Vec::new(),
             limits,
