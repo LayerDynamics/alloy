@@ -455,6 +455,8 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
         "carriage-return",
         "vertical-tab",
         "form-feed",
+        "comment-terminator",
+        "disjoint-comment",
         "env",
         "argument",
         "relative",
@@ -520,6 +522,14 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
                 symlink(&interpreter, &actual).unwrap();
                 format!("#!{}{control}\n", clean.display())
             }
+            "comment-terminator" => {
+                let actual = safe.path().join("interpreter");
+                let decorated = safe.path().join("interpreter#ignored");
+                symlink(&interpreter, &actual).unwrap();
+                std::fs::copy("/bin/sh", &decorated).unwrap();
+                format!("#!{}\n", decorated.display())
+            }
+            "disjoint-comment" => "#!/bin/sh# ignored comment\nexit 0\n".into(),
             "env" => "#!/usr/bin/env\n".into(),
             "argument" => format!("#!/bin/sh {}\n", interpreter.display()),
             "relative" => "#!relative-interpreter\n".into(),
@@ -548,7 +558,7 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
             &cancel,
             Path::new(env!("CARGO_BIN_EXE_alloy-plugin-pipe-helper")),
         );
-        if case == "disjoint" {
+        if matches!(case, "disjoint" | "disjoint-comment") {
             let mut host = result.unwrap();
             assert_eq!(
                 host.before(&invocation(), deadline(), &cancel).decision,
@@ -568,6 +578,7 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
                             | "ancestor-symlink"
                             | "intermediate-symlink"
                             | "relative-hop"
+                            | "comment-terminator"
                     ) {
                         "protected executable"
                     } else {
