@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "ci/mac_locked_step.py"
 
@@ -347,6 +348,39 @@ class CollectorVerdictTest(unittest.TestCase):
                 with self.subTest(command=command, status=status, output=output):
                     log.write_text(output)
                     self.assertEqual(self.collector.libtest_failed(command, status, log), expected)
+
+    def test_same_user_background_process_does_not_block_ci_cleanup(self):
+        class Probe:
+            pid = 99
+            returncode = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def communicate(self, timeout):
+                return ("10 Thu Dec  3 07:00:00 2026\n"
+                        "11 Thu Dec  3 07:00:01 2026\n"
+                        "12 Thu Dec  3 07:00:02 2026\n", None)
+
+        coalitions = {10: 7, 11: 8, 12: 7}
+        with patch.object(self.inspection.sys, "platform", "darwin"), \
+             patch.object(self.inspection.os, "getpid", return_value=10), \
+             patch.object(self.inspection.subprocess, "Popen", return_value=Probe()), \
+             patch.object(self.inspection, "_resource_coalition",
+                          side_effect=coalitions.__getitem__):
+            before = self.inspection.runner_processes()
+        self.assertEqual(set(before), {10, 12})
+        self.assertNotIn(11, before)
+
+    def test_failed_coalition_inspection_keeps_lease_dirty(self):
+        with patch.object(self.inspection.sys, "platform", "darwin"), \
+             patch.object(self.inspection, "_resource_coalition",
+                          side_effect=OSError("coalition unavailable")):
+            with self.assertRaisesRegex(OSError, "coalition unavailable"):
+                self.inspection.runner_processes()
 
     def test_both_snapshots_must_show_no_new_or_reused_pids(self):
         from unittest.mock import patch

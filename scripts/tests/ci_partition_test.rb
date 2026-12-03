@@ -105,6 +105,12 @@ class CiPartitionTest < Minitest::Test
     assert_equal "${{ always() }}", approval_upload.fetch("if")
     assert_includes approval_upload.fetch("with").fetch("path"), "${{ runner.temp }}/approval-storage-evidence-"
     assert_equal 30, approval_upload.fetch("with").fetch("retention-days")
+    core_steps = @jobs.fetch("mac_core").fetch("steps")
+    initialized = core_steps.index { |step| step["name"] == "Initialize approval/storage evidence" }
+    host_lock = core_steps.index { |step| step["name"] == "Host lock regression" }
+    assert_operator initialized, :<, host_lock
+    assert_equal "bash", core_steps.fetch(initialized).fetch("shell")
+    assert_includes core_steps.fetch(initialized).fetch("run"), '"$evidence/workflow.txt"'
     collector = File.read(File.expand_path("../plugin_acceptance.sh", __dir__))
     assert_includes collector, "gate all-targets cargo test --locked -p harness-core --all-targets"
     assert_includes collector, "gate doctests cargo test --locked -p harness-core --doc"
@@ -151,7 +157,15 @@ class CiPartitionTest < Minitest::Test
       cleanup = steps.find { |step| step["name"] == "Clean source while retaining the Cargo build cache" }
       assert_equal "clean_source", cleanup.fetch("id")
       steps.select { |step| step.dig("with", "path")&.start_with?("target/") }.each do |upload|
-        assert_equal "${{ always() && steps.clean_source.outcome == 'success' }}", upload.fetch("if")
+        path = upload.fetch("with").fetch("path")
+        expected = if path.start_with?("target/w4-acceptance/")
+          "${{ always() && steps.clean_source.outcome == 'success' && hashFiles('target/w4-acceptance/macos/**') != '' }}"
+        elsif path.start_with?("target/w5-acceptance/")
+          "${{ always() && steps.clean_source.outcome == 'success' && hashFiles('target/w5-acceptance/macos/**') != '' }}"
+        else
+          "${{ always() && steps.clean_source.outcome == 'success' }}"
+        end
+        assert_equal expected, upload.fetch("if")
       end
       assert_operator steps.index(cleanup), :>, steps.index { |step| step["uses"] == "actions/checkout@v5" }
       assert_operator steps.index(cleanup), :<, steps.index { |step| step["name"] == "Node runtime" }

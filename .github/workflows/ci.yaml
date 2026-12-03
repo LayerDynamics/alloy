@@ -254,6 +254,15 @@ jobs:
       ALLOY_ACCEPTANCE_OUTPUT_DIR: ${{ github.workspace }}/target/phase-1-acceptance
 
     steps:
+      - name: Initialize approval/storage evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/approval-storage-evidence-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-macos"
+          mkdir -p "$evidence"
+          printf 'candidate=%s\nrun=%s/%s/actions/runs/%s\nattempt=%s\n' \
+            "$CI_CANDIDATE" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$evidence/workflow.txt"
       - name: checkout
         uses: actions/checkout@v5
         with:
@@ -332,7 +341,7 @@ jobs:
           test -s "$ALLOY_W4_OUTPUT/p2-07-run.log" && test -s "$ALLOY_W4_OUTPUT/p2-09-run.log"
 
       - name: Retain builtin macOS evidence
-        if: ${{ always() && steps.clean_source.outcome == 'success' }}
+        if: ${{ always() && steps.clean_source.outcome == 'success' && hashFiles('target/w4-acceptance/macos/**') != '' }}
         uses: actions/upload-artifact@v6
         with:
           name: w4-macos-${{ github.run_id }}-${{ github.run_attempt }}
@@ -354,7 +363,7 @@ jobs:
           test -s "$ALLOY_W5_OUTPUT/report.json"
 
       - name: Retain plugin macOS evidence
-        if: ${{ always() && steps.clean_source.outcome == 'success' }}
+        if: ${{ always() && steps.clean_source.outcome == 'success' && hashFiles('target/w5-acceptance/macos/**') != '' }}
         uses: actions/upload-artifact@v6
         with:
           name: w5-macos-${{ github.run_id }}-${{ github.run_attempt }}
