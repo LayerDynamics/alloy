@@ -356,6 +356,57 @@ fn plugin_rejects_writable_hardlinks_and_helper_overlap_before_spawn() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn plugin_protected_executable_audit_rejects_overlap_and_allows_disjoint() {
+    let writable = tempfile::tempdir().unwrap();
+    let disjoint = tempfile::tempdir().unwrap();
+    let overlapping_shell = writable.path().join("approved-shell");
+    let disjoint_shell = disjoint.path().join("approved-shell");
+    std::fs::copy(fixture(), &overlapping_shell).unwrap();
+    std::fs::copy(fixture(), &disjoint_shell).unwrap();
+    let mut plugin = config(writable.path(), "guard", "allow");
+    plugin.cwd = plugin.cwd.canonicalize().unwrap();
+    plugin.program = plugin.program.canonicalize().unwrap();
+    plugin.args[2] = plugin.cwd.join("events").to_str().unwrap().into();
+    plugin.sandbox = Sandbox::MacOs {
+        read_files: vec![plugin.program.clone(), "/dev/null".into()],
+        read_trees: vec!["/usr/lib".into(), "/System".into()],
+        write_trees: vec![plugin.cwd.clone()],
+    };
+    let cancel = CancellationToken::default();
+    let error = PluginHost::start_with_protected_executables(
+        vec![plugin.clone()],
+        &[overlapping_shell],
+        limits(),
+        deadline(),
+        &cancel,
+    )
+    .err()
+    .expect("plugin write tree covered a protected shell executable");
+    assert!(
+        error.to_string().contains("protected executable"),
+        "{error}"
+    );
+    assert!(!plugin.cwd.join("events").exists());
+
+    let mut host = PluginHost::start_with_protected_executables(
+        vec![plugin],
+        &[disjoint_shell],
+        limits(),
+        deadline(),
+        &cancel,
+    )
+    .unwrap();
+    let outcome = host.before(&invocation(), deadline(), &cancel);
+    assert_eq!(
+        outcome.decision,
+        Decision::Allow,
+        "{:?}",
+        outcome.receipts
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn fileport_concurrent_exec_scanner() {
     if std::env::var_os("ALLOY_FILEPORT_SCANNER").is_none() {
         return;
