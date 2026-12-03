@@ -121,7 +121,9 @@ impl PluginHost {
 
     /// Start plugins while protecting additional executables from every
     /// sandboxed plugin write grant. Use this when hooks run before those
-    /// executables are launched outside the plugin sandbox.
+    /// executables are launched outside the plugin sandbox. With sandbox write
+    /// grants, script interpreters and their symlink entries are protected too;
+    /// dynamic `env` shebangs require a direct absolute interpreter instead.
     pub fn start_with_protected_executables(
         configs: Vec<PluginConfig>,
         protected_executables: &[PathBuf],

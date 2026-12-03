@@ -405,6 +405,135 @@ fn plugin_protected_executable_audit_rejects_overlap_and_allows_disjoint() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn plugin_protected_script_rejects_writable_interpreter_before_spawn() {
+    use std::os::unix::fs::PermissionsExt;
+    let writable = tempfile::tempdir().unwrap();
+    let disjoint = tempfile::tempdir().unwrap();
+    let interpreter = writable.path().join("interpreter");
+    std::fs::copy("/bin/sh", &interpreter).unwrap();
+    let script = disjoint.path().join("approved-script");
+    std::fs::write(&script, format!("#!{}\nexit 0\n", interpreter.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut plugin = config(writable.path(), "guard", "allow");
+    plugin.cwd = plugin.cwd.canonicalize().unwrap();
+    plugin.program = plugin.program.canonicalize().unwrap();
+    plugin.args[2] = plugin.cwd.join("events").to_str().unwrap().into();
+    plugin.sandbox = Sandbox::MacOs {
+        read_files: vec![plugin.program.clone(), "/dev/null".into()],
+        read_trees: vec!["/usr/lib".into(), "/System".into()],
+        write_trees: vec![plugin.cwd.clone()],
+    };
+    let result = PluginHost::start_with_protected_executables_and_helper(
+        vec![plugin.clone()],
+        &[script],
+        limits(),
+        deadline(),
+        &CancellationToken::default(),
+        Path::new(env!("CARGO_BIN_EXE_alloy-plugin-pipe-helper")),
+    );
+    let error = result
+        .err()
+        .expect("writable script interpreter was accepted");
+    assert!(
+        error.to_string().contains("protected executable"),
+        "{error}"
+    );
+    assert!(!plugin.cwd.join("events").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    for case in [
+        "nested",
+        "symlink",
+        "ancestor-symlink",
+        "env",
+        "relative",
+        "cycle",
+        "long",
+        "disjoint",
+    ] {
+        let writable = tempfile::tempdir().unwrap();
+        let safe = tempfile::tempdir().unwrap();
+        let script = safe.path().join("approved-script");
+        let interpreter = writable.path().join("interpreter");
+        std::fs::copy("/bin/sh", &interpreter).unwrap();
+        let header = match case {
+            "nested" => {
+                let middle = safe.path().join("middle");
+                std::fs::write(&middle, format!("#!{}\n", interpreter.display())).unwrap();
+                format!("#!{}\n", middle.display())
+            }
+            "symlink" => {
+                let link = writable.path().join("interpreter-link");
+                symlink("/bin/sh", &link).unwrap();
+                format!("#!{}\n", link.display())
+            }
+            "ancestor-symlink" => {
+                let link = writable.path().join("bin");
+                symlink("/bin", &link).unwrap();
+                format!("#!{}/sh\n", link.display())
+            }
+            "env" => "#!/usr/bin/env sh\n".into(),
+            "relative" => "#!relative-interpreter\n".into(),
+            "cycle" => format!("#!{}\n", script.display()),
+            "long" => format!("#!{}\n", "x".repeat(4096)),
+            "disjoint" => "#!/bin/sh\nexit 0\n".into(),
+            _ => unreachable!(),
+        };
+        std::fs::write(&script, header).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut plugin = config(writable.path(), "guard", "allow");
+        plugin.cwd = plugin.cwd.canonicalize().unwrap();
+        plugin.program = plugin.program.canonicalize().unwrap();
+        plugin.args[2] = plugin.cwd.join("events").to_str().unwrap().into();
+        plugin.sandbox = Sandbox::MacOs {
+            read_files: vec![plugin.program.clone(), "/dev/null".into()],
+            read_trees: vec!["/usr/lib".into(), "/System".into()],
+            write_trees: vec![plugin.cwd.clone()],
+        };
+        let cancel = CancellationToken::default();
+        let result = PluginHost::start_with_protected_executables_and_helper(
+            vec![plugin.clone()],
+            std::slice::from_ref(&script),
+            limits(),
+            deadline(),
+            &cancel,
+            Path::new(env!("CARGO_BIN_EXE_alloy-plugin-pipe-helper")),
+        );
+        if case == "disjoint" {
+            let mut host = result.unwrap();
+            assert_eq!(
+                host.before(&invocation(), deadline(), &cancel).decision,
+                Decision::Allow
+            );
+            assert!(Command::new(&script).status().unwrap().success());
+        } else {
+            let error = result
+                .err()
+                .unwrap_or_else(|| panic!("{case} was accepted"));
+            assert!(
+                error.to_string().contains(
+                    if matches!(case, "nested" | "symlink" | "ancestor-symlink") {
+                        "protected executable"
+                    } else {
+                        "interpreter"
+                    }
+                ),
+                "{case}: {error}",
+            );
+            assert!(
+                !plugin.cwd.join("events").exists(),
+                "{case}: plugin started"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn fileport_concurrent_exec_scanner() {
     if std::env::var_os("ALLOY_FILEPORT_SCANNER").is_none() {
         return;
