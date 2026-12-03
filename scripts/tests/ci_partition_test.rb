@@ -96,7 +96,8 @@ class CiPartitionTest < Minitest::Test
       assert_equal "exit 1", verdict.fetch("run")
     end
     assert_equal "approval-storage-macos-standalone", old_jobs.fetch("mac").fetch("name")
-    assert_equal "github.event_name != 'pull_request'", old_jobs.fetch("mac").fetch("if").strip
+    assert_equal @jobs.fetch("mac_core").fetch("if"), old_jobs.fetch("mac").fetch("if")
+    assert_equal ["self-hosted", "macOS", "arm64"], old_jobs.fetch("mac").fetch("runs-on")
     assert_equal 1, (@jobs.values + old_jobs.values).count { |job| job["name"] == "approval-storage-macos-arm64" }
     assert_equal ["mac_core"], @jobs.fetch("approval_storage_mac").fetch("needs")
     assert_equal "${{ always() }}", @jobs.fetch("approval_storage_mac").fetch("if")
