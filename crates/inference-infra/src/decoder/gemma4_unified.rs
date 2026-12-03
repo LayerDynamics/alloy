@@ -2,9 +2,16 @@
 //! checkpoint. Execution is deliberately registered only after its text,
 //! image, and audio paths have native qualification evidence.
 
+use super::loader::{
+    CheckpointVerification, LoadOptions, LoadedTensorSet, PackedGeometry, TensorLayout,
+    TensorRequest, load_tensor_set_with_packing,
+};
 use super::model::ModelError;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttentionKind {
@@ -191,6 +198,152 @@ impl Gemma4UnifiedConfig {
         }
         names
     }
+
+    fn text_tensor_layout(&self) -> (TensorLayout, BTreeMap<String, PackedGeometry>) {
+        let mut tensors = BTreeMap::new();
+        let mut packing = BTreeMap::new();
+        insert_matrix(
+            &mut tensors,
+            &mut packing,
+            "language_model.model.embed_tokens.weight".into(),
+            self.vocabulary,
+            self.hidden,
+            4,
+        );
+        tensors.insert(
+            "language_model.model.norm.weight".into(),
+            TensorRequest::Float(vec![self.hidden]),
+        );
+        for (i, kind) in self.layers.iter().enumerate() {
+            let base = format!("language_model.model.layers.{i}");
+            let (kv_heads, head_dim) = match kind {
+                AttentionKind::Sliding => (self.sliding_kv_heads, self.sliding_head_dim),
+                AttentionKind::Full => (self.global_kv_heads, self.global_head_dim),
+            };
+            for name in [
+                "input_layernorm.weight",
+                "post_attention_layernorm.weight",
+                "pre_feedforward_layernorm.weight",
+                "post_feedforward_layernorm.weight",
+            ] {
+                tensors.insert(
+                    format!("{base}.{name}"),
+                    TensorRequest::Float(vec![self.hidden]),
+                );
+            }
+            for name in ["self_attn.q_norm.weight", "self_attn.k_norm.weight"] {
+                tensors.insert(
+                    format!("{base}.{name}"),
+                    TensorRequest::Float(vec![head_dim]),
+                );
+            }
+            tensors.insert(
+                format!("{base}.layer_scalar"),
+                TensorRequest::Float(vec![1]),
+            );
+            insert_matrix(
+                &mut tensors,
+                &mut packing,
+                format!("{base}.self_attn.q_proj.weight"),
+                self.query_heads * head_dim,
+                self.hidden,
+                4,
+            );
+            insert_matrix(
+                &mut tensors,
+                &mut packing,
+                format!("{base}.self_attn.k_proj.weight"),
+                kv_heads * head_dim,
+                self.hidden,
+                4,
+            );
+            if *kind == AttentionKind::Sliding {
+                insert_matrix(
+                    &mut tensors,
+                    &mut packing,
+                    format!("{base}.self_attn.v_proj.weight"),
+                    kv_heads * head_dim,
+                    self.hidden,
+                    4,
+                );
+            }
+            insert_matrix(
+                &mut tensors,
+                &mut packing,
+                format!("{base}.self_attn.o_proj.weight"),
+                self.hidden,
+                self.query_heads * head_dim,
+                4,
+            );
+            for (name, rows, cols) in [
+                ("gate_proj", self.intermediate, self.hidden),
+                ("up_proj", self.intermediate, self.hidden),
+                ("down_proj", self.hidden, self.intermediate),
+            ] {
+                insert_matrix(
+                    &mut tensors,
+                    &mut packing,
+                    format!("{base}.mlp.{name}.weight"),
+                    rows,
+                    cols,
+                    8,
+                );
+            }
+        }
+        (
+            TensorLayout {
+                quantization_bits: 4,
+                group_size: Some(64),
+                tensors,
+            },
+            packing,
+        )
+    }
+}
+
+fn insert_matrix(
+    tensors: &mut BTreeMap<String, TensorRequest>,
+    packing: &mut BTreeMap<String, PackedGeometry>,
+    name: String,
+    rows: usize,
+    cols: usize,
+    bits: u8,
+) {
+    if bits == 8 {
+        packing.insert(
+            name.clone(),
+            PackedGeometry {
+                leading: vec![rows],
+                bits,
+            },
+        );
+    }
+    tensors.insert(name, TensorRequest::Matrix { rows, cols });
+}
+
+/// Authenticate the complete unified checkpoint and retain the dense text
+/// weights in their native packed representation. The modality weights are
+/// authenticated but remain on disk until image/audio execution is wired.
+pub fn load_verified_text(
+    path: &Path,
+    options: LoadOptions,
+    verification: &CheckpointVerification<'_>,
+) -> Result<(Gemma4UnifiedConfig, LoadedTensorSet), ModelError> {
+    load_tensor_set_with_packing(
+        path,
+        options,
+        verification,
+        |root| {
+            let config = Gemma4UnifiedConfig::from_json(root)?;
+            let (layout, packing) = config.text_tensor_layout();
+            Ok((config, layout, packing))
+        },
+        |name| {
+            ["vision_embedder.", "embed_vision.", "embed_audio."]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        },
+    )
 }
 
 fn validate_quantization(root: &Value, count: usize) -> Result<(), ModelError> {

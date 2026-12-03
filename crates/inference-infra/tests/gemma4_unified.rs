@@ -1,7 +1,13 @@
-use inference_infra::decoder::gemma4_unified::Gemma4UnifiedConfig;
+use inference_infra::decoder::{
+    gemma4_unified::{Gemma4UnifiedConfig, load_verified_text},
+    loader::{CheckpointTensor, CheckpointVerification, LoadOptions},
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 #[test]
 fn pinned_12b_unified_geometry_and_complete_index() {
@@ -61,4 +67,52 @@ fn unified_architecture_changes_fail_closed() {
     config["text_config"]["attention_k_eq_v"] = true.into();
     config["quantization"]["language_model.model.layers.0.mlp.gate_proj"]["bits"] = 4.into();
     assert!(Gemma4UnifiedConfig::from_json(&config).is_err());
+}
+
+#[test]
+#[ignore = "requires ALLOY_GEMMA4_12B_ARTIFACT with the pinned full unified checkpoint"]
+fn pinned_12b_real_packed_text_weights_load() {
+    let root = PathBuf::from(std::env::var_os("ALLOY_GEMMA4_12B_ARTIFACT").unwrap())
+        .canonicalize()
+        .unwrap();
+    let profile: Value =
+        serde_json::from_str(include_str!("fixtures/gemma4_12b_unified_profile.json")).unwrap();
+    let pins: BTreeMap<_, _> = profile["artifact"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            let hex = file["sha256"].as_str().unwrap();
+            let mut hash = [0; 32];
+            for (i, byte) in hash.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+            }
+            (root.join(file["path"].as_str().unwrap()), hash)
+        })
+        .collect();
+    let (config, weights) = load_verified_text(
+        &root,
+        LoadOptions {
+            max_file_bytes: 16 << 30,
+            max_weight_bytes: 16 << 30,
+        },
+        &CheckpointVerification {
+            sha256: &pins,
+            cancelled: &|| false,
+        },
+    )
+    .unwrap();
+    assert_eq!(config.layers.len(), 48);
+    assert_eq!(weights.len(), 666);
+    let CheckpointTensor::Matrix(embedding) = &weights["language_model.model.embed_tokens.weight"]
+    else {
+        panic!("expected packed text embedding");
+    };
+    assert_eq!(embedding.bits(), Some(4));
+    let CheckpointTensor::Matrix(mlp) =
+        &weights["language_model.model.layers.0.mlp.gate_proj.weight"]
+    else {
+        panic!("expected packed 8-bit MLP");
+    };
+    assert_eq!(mlp.bits(), Some(8));
 }
