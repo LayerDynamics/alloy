@@ -128,7 +128,7 @@ impl Gemma4UnifiedConfig {
             || positive(vision, "mm_embed_dim")? != config.hidden
             || positive(vision, "output_proj_dims")? != config.hidden
             || positive(audio, "output_proj_dims")? != config.audio_width
-            || config.query_heads % config.sliding_kv_heads != 0
+            || !config.query_heads.is_multiple_of(config.sliding_kv_heads)
         {
             return Err(invalid("unsupported 12B geometry"));
         }
