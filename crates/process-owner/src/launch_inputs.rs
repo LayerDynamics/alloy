@@ -59,8 +59,18 @@ pub(super) fn collect(
                 .iter()
                 .position(|&byte| byte == b'\n')
                 .ok_or_else(|| invalid("script interpreter header missing or too long"))?;
+            // XNU separates interpreter fields with space and tab only. Never
+            // discard CR/VT/FF or other controls: they can name a distinct file.
+            if header[2..end]
+                .iter()
+                .any(|byte| byte.is_ascii_control() && *byte != b'\t')
+            {
+                return Err(invalid(
+                    "script interpreter header contains control characters",
+                ));
+            }
             let mut fields = header[2..end]
-                .split(u8::is_ascii_whitespace)
+                .split(|byte| matches!(byte, b' ' | b'\t'))
                 .filter(|part| !part.is_empty());
             let interpreter = fields
                 .next()

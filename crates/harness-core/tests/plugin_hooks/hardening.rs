@@ -452,6 +452,9 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
         "intermediate-symlink",
         "relative-hop",
         "symlink-cycle",
+        "carriage-return",
+        "vertical-tab",
+        "form-feed",
         "env",
         "argument",
         "relative",
@@ -504,6 +507,18 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
                 symlink(&b, &a).unwrap();
                 symlink(&a, &b).unwrap();
                 format!("#!{}\n", a.display())
+            }
+            "carriage-return" | "vertical-tab" | "form-feed" => {
+                let control = match case {
+                    "carriage-return" => '\r',
+                    "vertical-tab" => '\u{b}',
+                    _ => '\u{c}',
+                };
+                let clean = safe.path().join("interpreter");
+                let actual = safe.path().join(format!("interpreter{control}"));
+                std::fs::copy("/bin/sh", &clean).unwrap();
+                symlink(&interpreter, &actual).unwrap();
+                format!("#!{}{control}\n", clean.display())
             }
             "env" => "#!/usr/bin/env\n".into(),
             "argument" => format!("#!/bin/sh {}\n", interpreter.display()),
