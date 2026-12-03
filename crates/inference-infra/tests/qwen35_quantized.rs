@@ -64,6 +64,37 @@ fn qwen35_9b_full_checkpoint_text_smoke() {
     assert_eq!(cache.len(), tokens.len());
 }
 
+#[test]
+#[ignore = "requires ALLOY_QWEN38_27B_ARTIFACT with the pinned full MLX checkpoint"]
+fn qwen38_27b_full_checkpoint_text_smoke() {
+    let profile: Value =
+        serde_json::from_str(include_str!("fixtures/qwen38_27b_profile.json")).unwrap();
+    let (config, weights) =
+        qwen35::load_with_limit(&profile, "ALLOY_QWEN38_27B_ARTIFACT", 24 << 30);
+    assert_eq!((config.hidden, config.linear_layers.len()), (5120, 64));
+    let stream = Stream::new(&Device::new(DeviceType::Gpu, 0).unwrap()).unwrap();
+    let model = MlxQwen35Model::from_weights(config, weights, 24 << 30, &stream).unwrap();
+    let tokens = [46270, 220, 17, 478, 220, 17, 13, 21134, 25899, 13];
+    let mut cache = model.new_cache(16, 2 << 30, &stream).unwrap();
+    let logits = model
+        .forward(
+            &tokens,
+            &mut cache,
+            ForwardOptions {
+                all_logits: false,
+                output_limit: 16 << 20,
+                work_limit: 2 << 30,
+            },
+            &stream,
+            &|| false,
+        )
+        .unwrap()
+        .into_values();
+    assert_eq!(logits.len(), model.config().vocabulary);
+    assert!(logits.iter().all(|value| value.is_finite()));
+    assert_eq!(cache.len(), tokens.len());
+}
+
 fn check_quantized_reference(
     artifact_env: &str,
     reference_env: &str,

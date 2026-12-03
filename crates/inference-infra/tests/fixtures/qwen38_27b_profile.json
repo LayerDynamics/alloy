@@ -5,6 +5,11 @@
     "revision": "b935172e4bb5dcd0543774a34748fb92422e3027",
     "files": [
       {
+        "path": "chat_template.jinja",
+        "bytes": 8952,
+        "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+      },
+      {
         "path": "config.json",
         "bytes": 4932,
         "sha256": "14b65a0ee06517060a6bbd979bb1a8ff54e7b304b1a1f01d54344b88b8285e85"

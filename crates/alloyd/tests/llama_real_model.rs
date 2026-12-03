@@ -54,12 +54,21 @@ impl TelemetryTransport for Offline {
 #[test]
 #[ignore = "requires ALLOY_QWEN35_9B_ARTIFACT and native Metal"]
 fn qwen35_9b_daemon_request_smoke() {
+    qwen35_daemon_request_smoke("qwen3.5-9b-4bit", "ALLOY_QWEN35_9B_ARTIFACT");
+}
+
+#[test]
+#[ignore = "requires ALLOY_QWEN38_27B_ARTIFACT and native Metal"]
+fn qwen38_27b_daemon_request_smoke() {
+    qwen35_daemon_request_smoke("qwen3.8-27b-4bit", "ALLOY_QWEN38_27B_ARTIFACT");
+}
+
+fn qwen35_daemon_request_smoke(profile: &str, artifact_env: &str) {
     let root = tempfile::tempdir().unwrap();
-    let profile = "qwen3.5-9b-4bit";
     let started = Instant::now();
     let boot = alloyd::boot::boot_native_for_qualification(
         BootRequest {
-            artifact_dir: PathBuf::from(std::env::var_os("ALLOY_QWEN35_9B_ARTIFACT").unwrap()),
+            artifact_dir: PathBuf::from(std::env::var_os(artifact_env).unwrap()),
             profile_id: profile.into(),
             corpus_models_json: None,
             memory_guard: MemoryGuardConfig::balanced(),
@@ -71,7 +80,7 @@ fn qwen35_9b_daemon_request_smoke() {
         Some(4096),
     )
     .unwrap();
-    eprintln!("qwen35 9B boot prepared in {:?}", started.elapsed());
+    eprintln!("{profile} boot prepared in {:?}", started.elapsed());
     let service = DaemonService::open(
         root.path().join("session.sqlite"),
         recording_engine::RecordingEngine::new(boot.engine),
@@ -107,7 +116,7 @@ fn qwen35_9b_daemon_request_smoke() {
         json!({"session_id":session,"content":"What is 2 + 2? Answer with one digit."}),
     );
     eprintln!(
-        "qwen35 9B session.send finished in {:?}",
+        "{profile} session.send finished in {:?}",
         send_started.elapsed()
     );
     assert!(
@@ -127,7 +136,7 @@ fn qwen35_9b_daemon_request_smoke() {
         !answer.trim().is_empty(),
         "empty native response: {events:?}"
     );
-    eprintln!("qwen35 9B daemon response: {answer:?}");
+    eprintln!("{profile} daemon response: {answer:?}");
 }
 #[test]
 #[ignore = "requires pinned local Llama artifact and native Metal"]
