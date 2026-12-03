@@ -1,4 +1,5 @@
 import os
+import errno
 import pathlib
 import signal
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "ci/mac_locked_step.py"
 
@@ -347,6 +349,85 @@ class CollectorVerdictTest(unittest.TestCase):
                 with self.subTest(command=command, status=status, output=output):
                     log.write_text(output)
                     self.assertEqual(self.collector.libtest_failed(command, status, log), expected)
+
+    def test_unrelated_process_does_not_block_ci_cleanup(self):
+        class Probe:
+            pid = 99
+            returncode = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def communicate(self, timeout):
+                return ("10 Thu Dec  3 07:00:00 2026\n"
+                        "11 Thu Dec  3 07:00:01 2026\n"
+                        "12 Thu Dec  3 07:00:02 2026\n", None)
+
+        coalitions = {10: 7, 11: 8, 12: 7}
+        with patch.object(self.inspection.sys, "platform", "darwin"), \
+             patch.object(self.inspection.os, "getpid", return_value=10), \
+             patch.object(self.inspection.subprocess, "Popen", return_value=Probe()) as ps, \
+             patch.object(self.inspection, "_launchd_services", return_value={}), \
+             patch.object(self.inspection, "_resource_coalition",
+                          side_effect=coalitions.__getitem__):
+            before = self.inspection.runner_processes()
+        self.assertEqual(set(before), {10, 12})
+        self.assertNotIn(11, before)
+        self.assertEqual(ps.call_args.args[0][:2], ["/bin/ps", "-A"])
+
+    def test_failed_coalition_inspection_keeps_lease_dirty(self):
+        with patch.object(self.inspection.sys, "platform", "darwin"), \
+             patch.object(self.inspection, "_resource_coalition",
+                          side_effect=OSError("coalition unavailable")):
+            with self.assertRaisesRegex(OSError, "coalition unavailable"):
+                self.inspection.runner_processes()
+
+    def test_exited_pid_and_zero_coalition_are_handled_separately(self):
+        with patch.object(self.inspection, "_proc_pidinfo", return_value=lambda *_: -1), \
+             patch.object(self.inspection.ctypes, "get_errno", return_value=errno.ESRCH):
+            self.assertIsNone(self.inspection._resource_coalition(20))
+        with patch.object(self.inspection, "_proc_pidinfo", return_value=lambda *_: 40):
+            with self.assertRaisesRegex(OSError, "missing resource coalition"):
+                self.inspection._resource_coalition(20)
+
+    def test_new_launchd_service_prevents_lease_release(self):
+        before = {1: "original", "launchd:gui/501:baseline": "baseline"}
+        after = {**before, "launchd:gui/501:ci-created": "42"}
+        with patch.object(self.inspection, "runner_processes", return_value=after), \
+             patch.object(self.inspection, "_user_launchd_service", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "ci-created"):
+                self.inspection.check_quiescence(before, settle_seconds=0)
+
+    def test_idle_and_system_managed_launchd_services_are_not_survivors(self):
+        class Result:
+            def __init__(self, output):
+                self.stdout = output
+                self.stderr = ""
+                self.returncode = 0
+        domain = "gui/501"
+        listing = ("gui/501 = {\n\tservices = {\n"
+                   "\t\t       0      0 \tcom.layerdynamics.alloy.broker.idle\n"
+                   "\t\t      42      - \tci-running\n\t}\n}\n")
+        with patch.object(self.inspection.os, "getuid", return_value=501), \
+             patch.object(self.inspection.subprocess, "run",
+                          side_effect=[Result(listing), Result(listing)]):
+            services = self.inspection._launchd_services()
+        self.assertNotIn(f"launchd:{domain}:com.layerdynamics.alloy.broker.idle", services)
+        self.assertEqual(services[f"launchd:{domain}:ci-running"], "42")
+        for detail in ("\tpath = /System/Library/LaunchAgents/apple.plist\n",
+                       "\tpath = (submitted by runningboardd.415)\n\tmanaged_by = com.apple.runningboard\n"):
+            with self.subTest(detail=detail), patch.object(
+                self.inspection.subprocess, "run", return_value=Result(detail)
+            ):
+                self.assertFalse(self.inspection._user_launchd_service("launchd:gui/501:unrelated"))
+        with patch.object(self.inspection.subprocess, "run",
+                          return_value=Result("\tpath = /private/tmp/ci-owned.plist\n")) as inspect:
+            self.assertTrue(self.inspection._user_launchd_service("launchd:gui/501:ci-running"))
+        self.assertEqual(inspect.call_args.args[0],
+                         ["/bin/launchctl", "print", "gui/501/ci-running"])
 
     def test_both_snapshots_must_show_no_new_or_reused_pids(self):
         from unittest.mock import patch

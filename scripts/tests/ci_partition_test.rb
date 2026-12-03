@@ -6,7 +6,8 @@ require "fileutils"
 
 class CiPartitionTest < Minitest::Test
   def setup
-    @jobs = YAML.load_file(File.expand_path("../../.github/workflows/ci.yaml", __dir__)).fetch("jobs")
+    @workflow = YAML.load_file(File.expand_path("../../.github/workflows/ci.yaml", __dir__))
+    @jobs = @workflow.fetch("jobs")
   end
 
   def commands(job)
@@ -40,6 +41,13 @@ class CiPartitionTest < Minitest::Test
       .filter_map { |step| step.dig("with", "name")&.split("-${{")&.first }
     @jobs.fetch("linux_core").fetch("steps").select { |step| step.dig("with", "name") }.each do |upload|
       assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
+    end
+  end
+
+  def test_new_pr_revisions_do_not_cancel_active_mac_lease_holders
+    approval = YAML.load_file(File.expand_path("../../.github/workflows/approval-storage-evidence.yaml", __dir__))
+    [@workflow, approval].each do |workflow|
+      assert_equal false, workflow.fetch("concurrency").fetch("cancel-in-progress")
     end
   end
 
@@ -105,6 +113,26 @@ class CiPartitionTest < Minitest::Test
     assert_equal "${{ always() }}", approval_upload.fetch("if")
     assert_includes approval_upload.fetch("with").fetch("path"), "${{ runner.temp }}/approval-storage-evidence-"
     assert_equal 30, approval_upload.fetch("with").fetch("retention-days")
+    core_steps = @jobs.fetch("mac_core").fetch("steps")
+    initialized = core_steps.index { |step| step["name"] == "Initialize approval/storage evidence" }
+    host_lock = core_steps.index { |step| step["name"] == "Host lock regression" }
+    assert_operator initialized, :<, host_lock
+    assert_equal "bash", core_steps.fetch(initialized).fetch("shell")
+    Dir.mktmpdir do |runner_temp|
+      environment = {
+        "RUNNER_TEMP" => runner_temp,
+        "GITHUB_RUN_ID" => "12345",
+        "GITHUB_RUN_ATTEMPT" => "2",
+        "CI_CANDIDATE" => "a" * 40,
+        "GITHUB_SERVER_URL" => "https://github.com",
+        "GITHUB_REPOSITORY" => "LayerDynamics/alloy"
+      }
+      _out, err, status = Open3.capture3(environment, "bash", "-c", core_steps.fetch(initialized).fetch("run"))
+      assert status.success?, err
+      evidence = File.join(runner_temp, "approval-storage-evidence-12345-2-macos", "workflow.txt")
+      assert File.file?(evidence), "early approval/storage provenance was not written"
+      assert_includes File.read(evidence), "candidate=#{environment.fetch('CI_CANDIDATE')}"
+    end
     collector = File.read(File.expand_path("../plugin_acceptance.sh", __dir__))
     assert_includes collector, "gate all-targets cargo test --locked -p harness-core --all-targets"
     assert_includes collector, "gate doctests cargo test --locked -p harness-core --doc"
@@ -151,7 +179,15 @@ class CiPartitionTest < Minitest::Test
       cleanup = steps.find { |step| step["name"] == "Clean source while retaining the Cargo build cache" }
       assert_equal "clean_source", cleanup.fetch("id")
       steps.select { |step| step.dig("with", "path")&.start_with?("target/") }.each do |upload|
-        assert_equal "${{ always() && steps.clean_source.outcome == 'success' }}", upload.fetch("if")
+        path = upload.fetch("with").fetch("path")
+        expected = if path.start_with?("target/w4-acceptance/")
+          "${{ always() && steps.clean_source.outcome == 'success' && hashFiles('target/w4-acceptance/macos/**') != '' }}"
+        elsif path.start_with?("target/w5-acceptance/")
+          "${{ always() && steps.clean_source.outcome == 'success' && hashFiles('target/w5-acceptance/macos/**') != '' }}"
+        else
+          "${{ always() && steps.clean_source.outcome == 'success' }}"
+        end
+        assert_equal expected, upload.fetch("if")
       end
       assert_operator steps.index(cleanup), :>, steps.index { |step| step["uses"] == "actions/checkout@v5" }
       assert_operator steps.index(cleanup), :<, steps.index { |step| step["name"] == "Node runtime" }
