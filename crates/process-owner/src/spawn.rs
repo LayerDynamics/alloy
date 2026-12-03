@@ -513,7 +513,9 @@ mod macos {
         let launcher = launcher_path(&helper)?;
         let mut protected = vec![helper.clone(), launcher];
         for config in configs {
-            protected.push(config.program.canonicalize()?);
+            // Keep the launch spelling: an earlier plugin must not be able to
+            // replace a later plugin's symlink before sandbox::command resolves it.
+            protected.push(config.program.clone());
         }
         if configs.iter().any(|config| !config.write_trees.is_empty()) {
             protected = super::launch_inputs::collect(&protected, deadline, cancel)?;

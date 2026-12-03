@@ -1,6 +1,6 @@
 //! Startup-only protection for interpreter chains and mutable pathname aliases.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     ffi::OsStr,
     fs::File,
     io::{self, Read},
@@ -33,15 +33,7 @@ pub(super) fn collect(
             if !current.is_absolute() {
                 return Err(invalid("script interpreter must be absolute"));
             }
-            // Protect the directory entries used to resolve the original spelling,
-            // including symlinks. Protecting only the final target lets a plugin
-            // retarget an interpreter symlink without writing that target.
-            for entry in current.ancestors() {
-                if let (Some(parent), Some(name)) = (entry.parent(), entry.file_name()) {
-                    protected.insert(parent.canonicalize()?.join(name));
-                }
-            }
-            current = current.canonicalize()?;
+            current = resolve_protected_path(&current, &mut protected, deadline, cancel)?;
             if !seen.insert(current.clone()) {
                 return Err(invalid("script interpreter cycle rejected"));
             }
@@ -87,6 +79,68 @@ pub(super) fn collect(
         }
     }
     Ok(protected.into_iter().collect())
+}
+
+// Unlike canonicalize(), this records intermediate symlink entries too. A
+// safe alias may point through a plugin-writable link before reaching a safe
+// target. Each encountered entry must therefore be outside every write grant.
+fn resolve_protected_path(
+    path: &Path,
+    protected: &mut BTreeSet<PathBuf>,
+    deadline: Instant,
+    cancel: &dyn Fn() -> bool,
+) -> io::Result<PathBuf> {
+    let mut pending: VecDeque<_> = path
+        .components()
+        .map(|component| component.as_os_str().to_owned())
+        .collect();
+    let mut resolved = PathBuf::new();
+    let mut links = 0;
+    while let Some(component) = pending.pop_front() {
+        if cancel() || Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "plugin launch-input audit cancelled or expired",
+            ));
+        }
+        match component.as_bytes() {
+            b"/" => {
+                resolved = PathBuf::from("/");
+                continue;
+            }
+            b"." => continue,
+            b".." => {
+                resolved.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let entry = resolved.join(component);
+        let metadata = std::fs::symlink_metadata(&entry)?;
+        protected.insert(entry.clone());
+        if metadata.file_type().is_symlink() {
+            links += 1;
+            if links > 64 {
+                return Err(invalid("script interpreter symlink chain exceeds limit"));
+            }
+            let target = std::fs::read_link(&entry)?;
+            let mut replacement: VecDeque<_> = target
+                .components()
+                .map(|component| component.as_os_str().to_owned())
+                .collect();
+            replacement.append(&mut pending);
+            pending = replacement;
+        } else {
+            if !pending.is_empty() && !metadata.is_dir() {
+                return Err(invalid("launch input path ancestor is not a directory"));
+            }
+            // Normalize physical spelling, including case, only after proving
+            // this entry is not a link. Ancestors have already been resolved.
+            resolved = entry.canonicalize()?;
+            protected.insert(resolved.clone());
+        }
+    }
+    Ok(resolved)
 }
 
 fn invalid(message: &'static str) -> io::Error {

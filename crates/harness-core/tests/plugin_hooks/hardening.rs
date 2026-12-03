@@ -449,6 +449,9 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
         "nested",
         "symlink",
         "ancestor-symlink",
+        "intermediate-symlink",
+        "relative-hop",
+        "symlink-cycle",
         "env",
         "argument",
         "relative",
@@ -476,6 +479,31 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
                 let link = writable.path().join("bin");
                 symlink("/bin", &link).unwrap();
                 format!("#!{}/sh\n", link.display())
+            }
+            "intermediate-symlink" => {
+                let hop = writable.path().join("hop");
+                let link = safe.path().join("interpreter-link");
+                symlink("/bin/sh", &hop).unwrap();
+                symlink(&hop, &link).unwrap();
+                format!("#!{}\n", link.display())
+            }
+            "relative-hop" => {
+                let hop = writable.path().join("hop");
+                let link = safe.path().join("interpreter-link");
+                symlink("/bin/sh", &hop).unwrap();
+                assert_eq!(writable.path().parent(), safe.path().parent());
+                let relative = Path::new("..")
+                    .join(writable.path().file_name().unwrap())
+                    .join("hop");
+                symlink(relative, &link).unwrap();
+                format!("#!{}\n", link.display())
+            }
+            "symlink-cycle" => {
+                let a = safe.path().join("a");
+                let b = safe.path().join("b");
+                symlink(&b, &a).unwrap();
+                symlink(&a, &b).unwrap();
+                format!("#!{}\n", a.display())
             }
             "env" => "#!/usr/bin/env\n".into(),
             "argument" => format!("#!/bin/sh {}\n", interpreter.display()),
@@ -518,7 +546,14 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
                 .unwrap_or_else(|| panic!("{case} was accepted"));
             assert!(
                 error.to_string().contains(
-                    if matches!(case, "nested" | "symlink" | "ancestor-symlink") {
+                    if matches!(
+                        case,
+                        "nested"
+                            | "symlink"
+                            | "ancestor-symlink"
+                            | "intermediate-symlink"
+                            | "relative-hop"
+                    ) {
                         "protected executable"
                     } else {
                         "interpreter"
@@ -532,6 +567,41 @@ fn plugin_script_launch_inputs_fail_closed_and_allow_disjoint() {
             );
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn plugin_audit_rejects_writable_alias_of_later_plugin_before_any_spawn() {
+    use std::os::unix::fs::symlink;
+    let writable = tempfile::tempdir().unwrap();
+    let safe = tempfile::tempdir().unwrap();
+    let alias = writable.path().join("later-plugin");
+    symlink(fixture(), &alias).unwrap();
+    let mut first = config(writable.path(), "first", "allow");
+    first.sandbox = Sandbox::MacOs {
+        read_files: vec![fixture().into(), "/dev/null".into()],
+        read_trees: vec!["/usr/lib".into(), "/System".into()],
+        write_trees: vec![writable.path().into()],
+    };
+    let mut later = config(safe.path(), "later", "allow");
+    later.program = alias;
+    let result = PluginHost::start_with_protected_executables_and_helper(
+        vec![first, later],
+        &[],
+        limits(),
+        deadline(),
+        &CancellationToken::default(),
+        Path::new(env!("CARGO_BIN_EXE_alloy-plugin-pipe-helper")),
+    );
+    let error = result
+        .err()
+        .expect("writable alias of later plugin was accepted");
+    assert!(
+        error.to_string().contains("protected executable"),
+        "{error}"
+    );
+    assert!(!writable.path().join("events").exists());
+    assert!(!safe.path().join("events").exists());
 }
 
 #[cfg(target_os = "macos")]
