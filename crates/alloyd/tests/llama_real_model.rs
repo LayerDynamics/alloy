@@ -10,7 +10,7 @@ use engine::{
 };
 use harness_core::{HardwareTier, TelemetryClient, telemetry::TelemetryTransport};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 struct Offline;
 
 fn gemma3_long_document() -> (String, Value) {
@@ -49,6 +49,85 @@ impl TelemetryTransport for Offline {
     fn post_json(&self, _: &str, _: &str) -> Result<(), String> {
         Err("offline".into())
     }
+}
+
+#[test]
+#[ignore = "requires ALLOY_QWEN35_9B_ARTIFACT and native Metal"]
+fn qwen35_9b_daemon_request_smoke() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = "qwen3.5-9b-4bit";
+    let started = Instant::now();
+    let boot = alloyd::boot::boot_native_for_qualification(
+        BootRequest {
+            artifact_dir: PathBuf::from(std::env::var_os("ALLOY_QWEN35_9B_ARTIFACT").unwrap()),
+            profile_id: profile.into(),
+            corpus_models_json: None,
+            memory_guard: MemoryGuardConfig::balanced(),
+            admission_budget_override_bytes: None,
+            prefer_metal: true,
+            tools_enabled: false,
+            tiered_kv: TieredKvConfig::new(Some(root.path().join("kv")), HotCacheLimit::Bytes(0)),
+        },
+        Some(4096),
+    )
+    .unwrap();
+    eprintln!("qwen35 9B boot prepared in {:?}", started.elapsed());
+    let service = DaemonService::open(
+        root.path().join("session.sqlite"),
+        recording_engine::RecordingEngine::new(boot.engine),
+        Arc::new(TelemetryClient::with_transport(
+            "test",
+            HardwareTier::Unknown,
+            "https://127.0.0.1:1",
+            Box::new(Offline),
+        )),
+        8,
+        0,
+        0,
+    )
+    .unwrap();
+    let rpc = |method: &str, params: Value| {
+        let request: RpcRequest = serde_json::from_value(
+            json!({"jsonrpc":"2.0","id":1,"api_version":1,"method":method,"params":params}),
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        service.handle(request, &mut bytes).unwrap();
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let created = rpc("session.create", json!({"profile":profile}));
+    let session = created[0]["result"]["session_id"].as_str().unwrap();
+    let send_started = Instant::now();
+    let events = rpc(
+        "session.send",
+        json!({"session_id":session,"content":"What is 2 + 2? Answer with one digit."}),
+    );
+    eprintln!(
+        "qwen35 9B session.send finished in {:?}",
+        send_started.elapsed()
+    );
+    assert!(
+        events.iter().all(|event| event.get("error").is_none()),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event["params"]["event"] != "request_failed"),
+        "{events:?}"
+    );
+    let answer = events.last().unwrap()["result"]["assistant_text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        !answer.trim().is_empty(),
+        "empty native response: {events:?}"
+    );
+    eprintln!("qwen35 9B daemon response: {answer:?}");
 }
 #[test]
 #[ignore = "requires pinned local Llama artifact and native Metal"]

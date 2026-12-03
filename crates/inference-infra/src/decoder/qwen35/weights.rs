@@ -6,7 +6,7 @@ use crate::decoder::{
     hybrid::LinearAttentionWeights,
     loader::{
         CheckpointTensor, CheckpointVerification, LoadOptions, LoadedTensorSet, TensorLayout,
-        TensorRequest, load_tensor_set_verified,
+        TensorRequest, load_selected_tensor_set_verified,
     },
     model::ModelError,
 };
@@ -143,11 +143,17 @@ pub fn load_verified<'a>(
     options: LoadOptions,
     verification: &'a CheckpointVerification<'a>,
 ) -> Result<(Qwen35Config, Qwen35Weights), ModelError> {
-    let (c, mut tensors) = load_tensor_set_verified(path, options, verification, |data| {
-        let c = Qwen35Config::from_json(data)?;
-        let layout = c.tensor_layout()?;
-        Ok((c, layout))
-    })?;
+    let (c, mut tensors) = load_selected_tensor_set_verified(
+        path,
+        options,
+        verification,
+        |data| {
+            let c = Qwen35Config::from_json(data)?;
+            let layout = c.tensor_layout()?;
+            Ok((c, layout))
+        },
+        |name| name.starts_with("vision_tower."),
+    )?;
     let embedding = matrix(&mut tensors, "language_model.model.embed_tokens.weight")?;
     let norm = floats(&mut tensors, "language_model.model.norm.weight")?;
     let head = if c.tied_embeddings {

@@ -1,5 +1,5 @@
 use inference_infra::decoder::{
-    loader::{CheckpointVerification, LoadOptions},
+    loader::{CheckpointVerification, LoadOptions, TensorRequest},
     mlx_model::MlxDecoderError,
     qwen35::{
         config::Qwen35Config,
@@ -10,7 +10,11 @@ use inference_infra::decoder::{
 use mlx_ffi::{Device, DeviceType, Stream};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{cell::Cell, collections::BTreeMap, path::PathBuf};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 const TOKENS: &[u32] = &[3, 41, 7, 200, 128, 95, 12, 250];
 
 #[test]
@@ -451,4 +455,64 @@ fn qwen35_config_and_tensor_inventory() {
     let mut bad = original.clone();
     bad["text_config"]["rope_parameters"]["type"] = Value::String("yarn".into());
     assert!(Qwen35Config::from_json(&bad).is_err());
+}
+
+#[test]
+fn qwen35_modern_checkpoint_configs_have_supported_text_layouts() {
+    // Pinned upstream MLX configurations. These establish text geometry only;
+    // image handling and actual checkpoint execution require separate gates.
+    for (source, hidden, layers) in [
+        (include_str!("fixtures/qwen35_9b_config.json"), 4096, 32),
+        (include_str!("fixtures/qwen38_27b_config.json"), 5120, 64),
+    ] {
+        let config: Value = serde_json::from_str(source).unwrap();
+        let text = Qwen35Config::from_json(&config).unwrap();
+        assert_eq!((text.hidden, text.linear_layers.len()), (hidden, layers));
+        assert_eq!((text.quantization_bits, text.group_size), (4, Some(64)));
+        let layout = text.tensor_layout().unwrap();
+        assert!(
+            layout
+                .tensors
+                .contains_key("language_model.model.embed_tokens.weight")
+        );
+        assert!(layout.tensors.contains_key("language_model.lm_head.weight"));
+    }
+}
+
+#[test]
+fn qwen35_modern_checkpoint_indexes_match_exact_text_inventory() {
+    for (config_json, index_json) in [
+        (
+            include_str!("fixtures/qwen35_9b_config.json"),
+            include_str!("fixtures/qwen35_9b_index.json"),
+        ),
+        (
+            include_str!("fixtures/qwen38_27b_config.json"),
+            include_str!("fixtures/qwen38_27b_index.json"),
+        ),
+    ] {
+        let config: Value = serde_json::from_str(config_json).unwrap();
+        let index: Value = serde_json::from_str(index_json).unwrap();
+        let layout = Qwen35Config::from_json(&config)
+            .unwrap()
+            .tensor_layout()
+            .unwrap();
+        let mut expected = BTreeSet::new();
+        for (name, request) in layout.tensors {
+            expected.insert(name.clone());
+            if let TensorRequest::Matrix { .. } = request {
+                let prefix = name.strip_suffix(".weight").unwrap();
+                expected.insert(format!("{prefix}.scales"));
+                expected.insert(format!("{prefix}.biases"));
+            }
+        }
+        let actual: BTreeSet<_> = index["weight_map"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|name| name.starts_with("language_model."))
+            .cloned()
+            .collect();
+        assert_eq!(actual, expected);
+    }
 }

@@ -87,6 +87,8 @@ impl BootRequest {
                 | "gemma-3-12b-4bit"
                 | "ornith-1.5-9b-4bit"
                 | "qwen3.5-0.8b-4bit"
+                | "qwen3.5-9b-4bit"
+                | "qwen3.8-27b-4bit"
         ) {
             return Err(RpcError::invalid_params(format!(
                 "unsupported native profile {}",
@@ -548,7 +550,10 @@ fn pin_artifact_files(
 }
 
 fn is_hybrid_profile(profile: &str) -> bool {
-    matches!(profile, "ornith-1.5-9b-4bit" | "qwen3.5-0.8b-4bit")
+    matches!(
+        profile,
+        "ornith-1.5-9b-4bit" | "qwen3.5-0.8b-4bit" | "qwen3.5-9b-4bit" | "qwen3.8-27b-4bit"
+    )
 }
 
 fn is_ministral_profile(profile: &str) -> bool {
@@ -651,6 +656,12 @@ fn load_expected_hashes(
         )),
         "qwen3.5-0.8b-4bit" => Some(include_bytes!(
             "../../inference-infra/tests/fixtures/qwen35_0_8b_profile.json"
+        )),
+        "qwen3.5-9b-4bit" => Some(include_bytes!(
+            "../../inference-infra/tests/fixtures/qwen35_9b_profile.json"
+        )),
+        "qwen3.8-27b-4bit" => Some(include_bytes!(
+            "../../inference-infra/tests/fixtures/qwen38_27b_profile.json"
         )),
         _ => None,
     };
@@ -864,6 +875,17 @@ mod qualification_boot_tests {
             fs::write(dir.path().join("config.json"), b"{}").unwrap();
             assert!(pin_artifact_files(dir.path(), None, profile).is_err());
         }
+        for profile in ["qwen3.5-9b-4bit", "qwen3.8-27b-4bit"] {
+            let pins =
+                load_expected_hashes(Some(Path::new("/nonexistent/untrusted.json")), profile)
+                    .unwrap();
+            assert_eq!(pins, load_expected_hashes(None, profile).unwrap());
+            assert!(pins.contains_key("config.json"));
+            assert!(pins.contains_key("tokenizer.json"));
+            assert!(pins.keys().any(|name| name.ends_with(".safetensors")));
+            let dir = tempfile::tempdir().unwrap();
+            assert!(pin_artifact_files(dir.path(), None, profile).is_err());
+        }
     }
 
     #[test]
@@ -892,7 +914,12 @@ mod qualification_boot_tests {
 
     #[test]
     fn unqualified_hybrids_cannot_boot_production() {
-        for profile in ["ornith-1.5-9b-4bit", "qwen3.5-0.8b-4bit"] {
+        for profile in [
+            "ornith-1.5-9b-4bit",
+            "qwen3.5-0.8b-4bit",
+            "qwen3.5-9b-4bit",
+            "qwen3.8-27b-4bit",
+        ] {
             assert_unqualified_production_refused(profile);
         }
     }
