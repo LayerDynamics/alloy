@@ -90,27 +90,31 @@ fn head_sends_head_and_collects_no_body() {
     assert!(server.calls.lock().unwrap()[0].starts_with("HEAD "));
 }
 #[test]
-fn relative_redirect_is_checked_and_followed() {
+fn url_changing_redirect_encodings_stop_before_a_second_request() {
     let _http_timing_guard = fixture::http_timing_test_guard();
-    let server = Server::new(|line, stream, _| {
-        if line.contains(" /redirect ") {
-            response(stream, 302, "Location: /ok\r\n", b"")
-        } else {
-            response(stream, 200, "", b"ok")
-        }
-    });
-    let ctx = context(5000, 65536, CancellationToken::default());
-    let mut out = BoundedOutput::new(&ctx, 65536).unwrap();
-    let report = scope(&server.origin, 1, 4096)
-        .fetch(
-            &HttpRequest::new(&format!("{}/redirect", server.origin), "GET").unwrap(),
-            &ctx,
-            &mut out,
-        )
-        .unwrap();
-    assert_eq!(report.requests_attempted, 2);
-    assert_eq!(body(&out.finish().unwrap()), b"ok");
-    assert_eq!(server.calls.lock().unwrap().len(), 2);
+    for location in ["/ok", "/%6f%6b", "?next=1"] {
+        let server = Server::new(move |_, stream, _| {
+            response(
+                stream,
+                302,
+                &format!("Location: {location}\r\n"),
+                b"",
+            )
+        });
+        let ctx = context(5000, 65536, CancellationToken::default());
+        let mut out = BoundedOutput::new(&ctx, 65536).unwrap();
+        let error = scope(&server.origin, 1, 4096)
+            .fetch(
+                &HttpRequest::new(&format!("{}/redirect", server.origin), "GET").unwrap(),
+                &ctx,
+                &mut out,
+            )
+            .unwrap_err();
+        assert!(matches!(error.cause, HttpError::Policy(_)));
+        assert_eq!(error.requests_attempted, 1);
+        assert_eq!(server.calls.lock().unwrap().len(), 1);
+        assert!(out.finish().is_err());
+    }
 }
 #[test]
 fn redirect_scope_escape_never_contacts_target() {
@@ -137,6 +141,45 @@ fn redirect_scope_escape_never_contacts_target() {
     assert!(matches!(error.cause, HttpError::Policy(_)));
     assert_eq!(error.requests_attempted, 1);
     assert!(denied.calls.lock().unwrap().is_empty());
+    assert!(out.finish().is_err());
+}
+#[test]
+fn configured_origin_redirect_requires_new_authorization() {
+    let _http_timing_guard = fixture::http_timing_test_guard();
+    let target = Server::new(|_, stream, _| response(stream, 200, "", b"secret"));
+    let location = target.origin.clone();
+    let source = Server::new(move |_, stream, _| {
+        response(
+            stream,
+            302,
+            &format!("Location: {location}/secret\r\n"),
+            b"",
+        )
+    });
+    let redirects = HttpScope::new(
+        vec![
+            HttpDestination::new(&source.origin, "127.0.0.1".parse().unwrap()).unwrap(),
+            HttpDestination::new(&target.origin, "127.0.0.1".parse().unwrap()).unwrap(),
+        ],
+        2,
+        4096,
+        8192,
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let ctx = context(5000, 65536, CancellationToken::default());
+    let mut out = BoundedOutput::new(&ctx, 65536).unwrap();
+    let error = redirects
+        .fetch(
+            &HttpRequest::new(&format!("{}/redirect", source.origin), "GET").unwrap(),
+            &ctx,
+            &mut out,
+        )
+        .unwrap_err();
+    assert!(matches!(error.cause, HttpError::Policy(_)));
+    assert_eq!(error.requests_attempted, 1);
+    assert_eq!(source.calls.lock().unwrap().len(), 1);
+    assert!(target.calls.lock().unwrap().is_empty());
     assert!(out.finish().is_err());
 }
 #[test]
@@ -178,7 +221,7 @@ fn redirect_limit_and_missing_location_fail_closed() {
             response(
                 stream,
                 302,
-                if missing { "" } else { "Location: /loop\r\n" },
+                if missing { "" } else { "Location: /\r\n" },
                 b"",
             )
         });
@@ -423,10 +466,16 @@ fn encoded_response_is_rejected_instead_of_unbounded_decompression() {
     assert!(out.finish().is_err());
 }
 #[test]
-fn head_is_preserved_across_redirects() {
+fn exact_url_redirect_preserves_head_method() {
     let _http_timing_guard = fixture::http_timing_test_guard();
-    let server = Server::new(|line, stream, _| {
-        if line.contains(" /redirect ") {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let observed = attempts.clone();
+    let server = Server::new(move |_, stream, _| {
+        if observed.fetch_add(1, Ordering::AcqRel) == 0 {
             response(stream, 303, "Location: /ok\r\n", b"")
         } else {
             response(stream, 200, "", b"")
@@ -436,7 +485,7 @@ fn head_is_preserved_across_redirects() {
     let mut out = BoundedOutput::new(&ctx, 65536).unwrap();
     scope(&server.origin, 1, 4096)
         .fetch(
-            &HttpRequest::new(&format!("{}/redirect", server.origin), "HEAD").unwrap(),
+            &HttpRequest::new(&format!("{}/ok", server.origin), "HEAD").unwrap(),
             &ctx,
             &mut out,
         )

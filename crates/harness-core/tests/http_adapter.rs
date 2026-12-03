@@ -218,22 +218,18 @@ fn changed_url_or_method_never_reaches_transport() {
     }
 }
 #[test]
-fn redirect_denial_is_durable_without_contacting_denied_origin() {
+fn same_origin_path_redirect_is_denied_by_the_original_receipt() {
     let _http_timing_guard = fixture::http_timing_test_guard();
-    let denied = Server::new(|_, stream, _| response(stream, 200, "", b"secret"));
-    let location = denied.origin.clone();
-    let server = Server::new(move |_, stream, _| {
-        response(
-            stream,
-            302,
-            &format!("Location: {location}/secret\r\n"),
-            b"",
-        )
+    let server = Server::new(|line, stream, _| {
+        if line.contains(" /redirect ") {
+            response(stream, 302, "Location: /secret\r\n", b"")
+        } else {
+            response(stream, 200, "", b"secret")
+        }
     });
     let mut f = Fixture::new(&server, "/redirect", "GET", false);
     let result = f.run(65536);
     assert!(result.is_error());
-    assert!(denied.calls.lock().unwrap().is_empty());
     assert_eq!(server.calls.lock().unwrap().len(), 1);
 }
 #[test]
