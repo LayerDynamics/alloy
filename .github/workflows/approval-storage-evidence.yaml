@@ -86,11 +86,12 @@ jobs:
           retention-days: 30
 
   mac:
-    # PR evidence and its required status are produced once by ci/mac_core.
-    # Manual and feature-branch runs retain the standalone collector.
+    # Run the standalone Mac collector for same-repository PRs as well.
+    # Preserve the self-hosted runner restriction for fork PRs.
     name: approval-storage-macos-standalone
     if: >-
-      github.event_name != 'pull_request'
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, arm64]
     timeout-minutes: 180
     env:

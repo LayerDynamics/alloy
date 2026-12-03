@@ -22,7 +22,7 @@ configured local model artifacts, including the M9 models. Runner workspaces,
 model-memory resources, and Homebrew installations must be isolated. Registering
 multiple runner processes on one Mac does not provide that isolation. With one
 eligible runner, GitHub queues the macOS jobs and runs them serially.
-For pull requests, the complete approval/storage collector runs once inside
+For pull requests, the complete approval/storage collector runs inside
 `mac-core`. It supplies six named W3 gates, Rust provenance vectors, full source
 sections, workspace check/Clippy, serial workspace all-target tests, workspace
 doctests, strict workspace rustdoc, and parallel harness tests. One additional
@@ -31,10 +31,11 @@ engine, and alloyd, preserving their previous test schedules. MLX remains serial
 W4/W5 collectors and the installed/model job remain required. A lightweight
 `approval-storage-macos-arm64` aggregate succeeds only if core and its mandatory
 approval evidence upload succeeded; failure, cancellation and skip fail closed.
-The separate workflow retains Linux PR evidence and a renamed standalone Mac
-collector for manual/feature-branch runs. Its Mac job no longer duplicates the
-entire workspace suite on every PR. This removes a competing third Mac job
-without removing its qualification commands or evidence.
+The separate workflow retains Linux PR evidence and also runs its standalone
+Mac collector on same-repository PRs, manual dispatches and its configured
+push trigger. It does not skip the Mac collector on same-repository PRs.
+On one Mac this third job queues behind the other Mac work; previous timing
+measurements with only two native jobs do not qualify this expanded schedule.
 
 Cooperating macOS CI shell steps also take an advisory lock at
 `/tmp/alloy-ci-mac-host.lock`, shared by runner users on that host. The
@@ -43,6 +44,17 @@ multiple runner agents happen to share a Mac; separate machines have separate
 locks. This coordinates trusted jobs, not other host processes, an administrator
 changing the lock file, or conflicting runner workspaces. Do not rely on it to
 turn one Mac into two independent machines.
+
+The local Alloy runner installation lives in the canonical checkout at
+`.local-runner/`, including credentials, its disposable `_work` checkout,
+build caches and service logs. This directory is ignored by Git. Manage the
+service with `scripts/ci/runner-service.sh status|start|stop`; the pre-push hook
+uses this repository-owned command by default. Service installation and launchd
+bootstrap use the plist inside `.local-runner/` directly, with no LaunchAgents
+file, symlink or global wrapper outside the repository. After login, run the
+service's `start` command or let pre-push start it. Do not create
+another runner installation outside this repository. Development source edits
+still belong in the canonical checkout, never the disposable CI checkout.
 
 The Homebrew CI, source-snapshot, and installed-smoke drivers use a separate
 process supervisor instead of signaling numeric process groups from Node. The

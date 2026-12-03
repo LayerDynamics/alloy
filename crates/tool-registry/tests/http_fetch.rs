@@ -94,12 +94,7 @@ fn url_changing_redirect_encodings_stop_before_a_second_request() {
     let _http_timing_guard = fixture::http_timing_test_guard();
     for location in ["/ok", "/%6f%6b", "?next=1"] {
         let server = Server::new(move |_, stream, _| {
-            response(
-                stream,
-                302,
-                &format!("Location: {location}\r\n"),
-                b"",
-            )
+            response(stream, 302, &format!("Location: {location}\r\n"), b"")
         });
         let ctx = context(5000, 65536, CancellationToken::default());
         let mut out = BoundedOutput::new(&ctx, 65536).unwrap();

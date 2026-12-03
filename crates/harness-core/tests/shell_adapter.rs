@@ -86,7 +86,10 @@ fn shell_child_fixture() {
     match mode {
         "marker" => std::fs::write("marker", b"executed").unwrap(),
         "deadline" => {
-            std::fs::write("marker", std::process::id().to_string()).unwrap();
+            // The pipe pump can observe libtest's startup output while this
+            // write is in progress. Publish readiness only with a complete PID.
+            std::fs::write("marker.pending", std::process::id().to_string()).unwrap();
+            std::fs::rename("marker.pending", "marker").unwrap();
             std::io::stdout().write_all(b"ready\n").unwrap();
             std::io::stdout().flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(30));

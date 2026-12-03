@@ -1,6 +1,9 @@
 # --- Rust ---
 /target
 
+# Local GitHub Actions runner, credentials, workspaces and service logs.
+/.local-runner/
+
 # Cargo.lock is COMMITTED, deliberately: tests 10 and 11
 # (bindgen_output_stable, vendored_build_reproducible) depend on
 # dependency versions being pinned across machines and CI.
