@@ -57,7 +57,9 @@ pub(super) fn collect(
             }
             let end = header
                 .iter()
+                .skip(2)
                 .position(|&byte| matches!(byte, b'\n' | b'#'))
+                .map(|offset| offset + 2)
                 .ok_or_else(|| invalid("script interpreter header missing or too long"))?;
             // XNU separates interpreter fields with space and tab only. Never
             // discard CR/VT/FF or other controls: they can name a distinct file.
