@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Manage the repo-owned macOS Actions service without LaunchAgents files."""
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlsplit
 
@@ -30,68 +34,143 @@ def main():
     target = f"{domain}/{label}"
     command = sys.argv[2]
 
-    def service_row():
-        output = subprocess.check_output(["launchctl", "list"], text=True)
-        for row in output.splitlines():
+    toolchain = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "bin"
+    path = ":".join(map(str, (
+        toolchain, Path.home() / ".cargo/bin", Path.home() / ".local/bin",
+        Path.home() / ".docker/bin", "/opt/homebrew/bin", "/usr/local/bin",
+        "/opt/homebrew/opt/rustup/bin", "/usr/local/opt/rustup/bin",
+        "/Applications/Docker.app/Contents/Resources/bin", "/usr/bin", "/bin",
+        "/usr/sbin", "/sbin",
+    )))
+    logs = root / "service-logs"
+    configuration = {
+        "Label": label,
+        "ProgramArguments": [str(root / "runsvc.sh")],
+        "WorkingDirectory": str(root),
+        "StandardOutPath": str(logs / "stdout.log"),
+        "StandardErrorPath": str(logs / "stderr.log"),
+        "EnvironmentVariables": {"ACTIONS_RUNNER_SVC": "1", "PATH": path},
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "SessionCreate": True,
+        "ProcessType": "Interactive",
+    }
+    revision = hashlib.sha256(plistlib.dumps(configuration)).hexdigest()
+    configuration["EnvironmentVariables"]["ALLOY_RUNNER_SERVICE_REVISION"] = revision
+
+    def launchctl(*args, capture=False):
+        return subprocess.run(
+            ["launchctl", *args], check=True, timeout=5,
+            capture_output=capture, text=True,
+        ).stdout
+
+    def loaded():
+        # Use list for existence so a failed print cannot masquerade as absence.
+        for row in launchctl("list", capture=True).splitlines():
             columns = row.split()
             if len(columns) == 3 and columns[2] == label:
-                return row
+                details = launchctl("print", target, capture=True)
+                source = re.search(r"^\tpath = (.+)$", details, re.MULTILINE)
+                owned = bool(source and source[1] == str(plist))
+                current = owned and bool(re.search(
+                    rf"^\s*ALLOY_RUNNER_SERVICE_REVISION => {revision}$",
+                    details, re.MULTILINE,
+                ))
+                pid = columns[0]
+                if pid.isdecimal() and int(pid) > 0:
+                    try:
+                        os.kill(int(pid), 0)
+                    except ProcessLookupError:
+                        pid = "-"
+                return row, owned, current, pid.isdecimal() and int(pid) > 0
         return None
 
-    def status():
+    def status(job):
         print(f"status {label}:")
-        if not plist.is_file():
+        if job and not job[1]:
+            print("External service loaded")
+        elif job and job[3]:
+            print(f"Started:\n{job[0]}")
+        elif job:
+            print("Loaded but stopped")
+        elif plist.is_file():
+            print("Stopped")
+        else:
             print("not installed")
-            return
-        print(plist)
-        row = service_row()
-        print(f"Started:\n{row}" if row else "Stopped")
+
+    def replace_file(destination, contents):
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as pending:
+            temporary = Path(pending.name)
+            try:
+                pending.write(contents)
+                pending.close()
+                temporary.replace(destination)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def install():
-        logs = root / "service-logs"
+        if logs.is_symlink():
+            raise SystemExit("Runner service logs must remain inside the repository")
         logs.mkdir(exist_ok=True)
-        configuration = {
-            "Label": label,
-            "ProgramArguments": [str(root / "runsvc.sh")],
-            "WorkingDirectory": str(root),
-            "StandardOutPath": str(logs / "stdout.log"),
-            "StandardErrorPath": str(logs / "stderr.log"),
-            "EnvironmentVariables": {"ACTIONS_RUNNER_SVC": "1"},
-            "RunAtLoad": True,
-            "SessionCreate": True,
-            "ProcessType": "Interactive",
-        }
-        # Replace only repo-owned files; no ~/Library or global wrapper writes.
-        pending = root / "launchagent.plist.pending"
-        pending.write_bytes(plistlib.dumps(configuration))
-        pending.replace(plist)
-        service.write_text(str(plist) + "\n")
+        # The vendor runsvc.sh replaces PATH with .path when present.
+        replace_file(root / ".path", (path + "\n").encode())
+        replace_file(plist, plistlib.dumps(configuration))
+        replace_file(service, (str(plist) + "\n").encode())
 
-    if command == "status":
-        status()
-    elif command == "install":
-        install()
-        status()
-    elif command == "start":
-        install()
-        row = service_row()
-        if row is None:
-            subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
-        elif row.split()[0] == "-":
-            subprocess.run(["launchctl", "kickstart", target], check=True)
-        status()
-    else:
-        if service_row() is not None:
-            subprocess.run(["launchctl", "bootout", target], check=True)
-            deadline = time.monotonic() + 15
-            while service_row() is not None:
-                if time.monotonic() >= deadline:
-                    raise SystemExit("Runner service has not stopped; refusing restart")
-                time.sleep(0.1)
-        if command == "uninstall":
-            plist.unlink(missing_ok=True)
-            service.unlink(missing_ok=True)
-        status()
+    def wait_for(predicate, message):
+        deadline = time.monotonic() + 15
+        while True:
+            job = loaded()
+            if predicate(job):
+                return job
+            if time.monotonic() >= deadline:
+                raise SystemExit(message)
+            time.sleep(0.1)
+
+    def stop():
+        launchctl("bootout", target)
+        wait_for(lambda job: job is None, "Runner service has not stopped")
+
+    try:
+        with (root / ".service.lock").open("a") as lock:
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise SystemExit("Timed out waiting for the runner service lock")
+                    time.sleep(0.1)
+            job = loaded()
+            if command == "install":
+                install()
+            elif command == "start":
+                install()
+                if job and not job[2]:
+                    stop()
+                    job = None
+                if job is None:
+                    launchctl("bootstrap", domain, str(plist))
+                elif not job[3]:
+                    launchctl("kickstart", target)
+                if job is None or not job[3]:
+                    job = wait_for(
+                        lambda job: bool(job and job[2] and job[3]),
+                        "Runner service did not start with a live PID",
+                    )
+            elif command in ("stop", "uninstall"):
+                if job:
+                    stop()
+                    job = None
+                if command == "uninstall":
+                    plist.unlink(missing_ok=True)
+                    service.unlink(missing_ok=True)
+            status(job)
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit(f"launchctl {exc.cmd[1]} timed out after {exc.timeout}s") from exc
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"launchctl {exc.cmd[1]} failed (exit {exc.returncode})") from exc
 
 
 if __name__ == "__main__":
