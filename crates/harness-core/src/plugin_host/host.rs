@@ -116,7 +116,28 @@ impl PluginHost {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Self, HostError> {
-        Self::start_inner(configs, limits, deadline, cancel, None, false)
+        Self::start_inner(configs, &[], limits, deadline, cancel, None, false)
+    }
+
+    /// Start plugins while protecting additional executables from every
+    /// sandboxed plugin write grant. Use this when hooks run before those
+    /// executables are launched outside the plugin sandbox.
+    pub fn start_with_protected_executables(
+        configs: Vec<PluginConfig>,
+        protected_executables: &[PathBuf],
+        limits: Limits,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Self, HostError> {
+        Self::start_inner(
+            configs,
+            protected_executables,
+            limits,
+            deadline,
+            cancel,
+            None,
+            false,
+        )
     }
 
     /// Start with an explicitly selected absolute macOS pipe-helper path.
@@ -128,7 +149,15 @@ impl PluginHost {
         cancel: &CancellationToken,
         helper: &std::path::Path,
     ) -> Result<Self, HostError> {
-        Self::start_inner(configs, limits, deadline, cancel, Some(helper), false)
+        Self::start_inner(
+            configs,
+            &[],
+            limits,
+            deadline,
+            cancel,
+            Some(helper),
+            false,
+        )
     }
 
     /// Start on macOS with supervisor exit statuses owned by the embedding
@@ -144,11 +173,12 @@ impl PluginHost {
         cancel: &CancellationToken,
         helper: Option<&std::path::Path>,
     ) -> Result<Self, HostError> {
-        Self::start_inner(configs, limits, deadline, cancel, helper, true)
+        Self::start_inner(configs, &[], limits, deadline, cancel, helper, true)
     }
 
     fn start_inner(
         configs: Vec<PluginConfig>,
+        protected_executables: &[PathBuf],
         limits: Limits,
         deadline: Instant,
         cancel: &CancellationToken,
@@ -181,7 +211,13 @@ impl PluginHost {
             }
         }
         // Validate all sandbox write grants before starting any plugin.
-        let helper = spawn::prepare_helper(&configs, helper, deadline, cancel)?;
+        let helper = spawn::prepare_helper(
+            &configs,
+            protected_executables,
+            helper,
+            deadline,
+            cancel,
+        )?;
         let mut host = Self {
             plugins: Vec::new(),
             limits,

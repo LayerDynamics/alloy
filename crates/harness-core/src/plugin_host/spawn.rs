@@ -7,11 +7,12 @@ type Spawned = alloy_process_owner::spawn::Spawned;
 
 pub(super) fn prepare_helper(
     configs: &[PluginConfig],
+    protected_executables: &[std::path::PathBuf],
     helper: Option<&Path>,
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<Option<std::path::PathBuf>, HostError> {
-    let audits: Vec<_> = configs
+    let mut audits: Vec<_> = configs
         .iter()
         .map(|config| alloy_process_owner::spawn::AuditConfig {
             program: config.program.clone(),
@@ -21,6 +22,15 @@ pub(super) fn prepare_helper(
             },
         })
         .collect();
+    if !configs.is_empty() {
+        // AuditConfig programs are protected identities; empty write sets add no grant.
+        audits.extend(protected_executables.iter().cloned().map(|program| {
+            alloy_process_owner::spawn::AuditConfig {
+                program,
+                write_trees: Vec::new(),
+            }
+        }));
+    }
     alloy_process_owner::spawn::prepare_helper(&audits, helper, deadline, &|| cancel.is_cancelled())
         .map_err(HostError::io)
 }

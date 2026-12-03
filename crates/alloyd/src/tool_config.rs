@@ -109,6 +109,8 @@ pub fn load(path: &Path, artifacts: ArtifactStore) -> Result<ToolRuntime, String
     let write = FileWriteTool::new(
         WriteScope::open(&config.write_root, 1024 * 1024).map_err(|e| ioerr(&e))?,
     );
+    // Hooks run before shell launch, so their write grants must not cover the allowlist.
+    let protected_shell_executables = config.shell_executables.clone();
     let shell = ShellRunTool::new(
         ShellScope::new(config.shell_executables, config.shell_cwd_roots, 65536)
             .map_err(|e| ioerr(&e))?,
@@ -161,8 +163,9 @@ pub fn load(path: &Path, artifacts: ArtifactStore) -> Result<ToolRuntime, String
             },
         })
         .collect();
-    let host = PluginHost::start(
+    let host = PluginHost::start_with_protected_executables(
         plugins,
+        &protected_shell_executables,
         plugin_host::Limits {
             message_bytes: 2 * 1024 * 1024,
             diagnostic_bytes: 65536,
