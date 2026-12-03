@@ -31,7 +31,7 @@ runner_is_running() {
 }
 
 ensure_runner() {
-  local runner="${ALLOY_RUNNER_COMMAND:-$HOME/.local/bin/alloy-runner}"
+  local runner="${ALLOY_RUNNER_COMMAND:-$PWD/scripts/ci/runner-service.sh}"
   local status label registered_pid deadline
   [ -x "$runner" ] || fail "runner wrapper is missing or not executable: $runner"
   status="$("$runner" status)" || fail "cannot check the runner: $runner status"

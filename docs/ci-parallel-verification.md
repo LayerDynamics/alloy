@@ -44,6 +44,15 @@ locks. This coordinates trusted jobs, not other host processes, an administrator
 changing the lock file, or conflicting runner workspaces. Do not rely on it to
 turn one Mac into two independent machines.
 
+The local Alloy runner installation lives in the canonical checkout at
+`.local-runner/`, including credentials, its disposable `_work` checkout,
+build caches and service logs. This directory is ignored by Git. Manage the
+service with `scripts/ci/runner-service.sh status|start|stop`; the pre-push hook
+uses this repository-owned command by default. The macOS LaunchAgents entry
+is a symlink to the service definition inside `.local-runner/`. Do not create
+another runner installation outside this repository. Development source edits
+still belong in the canonical checkout, never the disposable CI checkout.
+
 The Homebrew CI, source-snapshot, and installed-smoke drivers use a separate
 process supervisor instead of signaling numeric process groups from Node. The
 supervisor retains its direct child with `waitid(WNOWAIT)` until it has killed
