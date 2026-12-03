@@ -82,10 +82,12 @@ before returning successfully.
 Mac acceptance uses `mac_locked_step.py --verify-clean-failure`. An ordinary
 failure with status 1–123 keeps its nonzero result and red GitHub check. The
 wrapper may release the host only after a bounded three-second settling
-period and two consecutive clear process snapshots. Both snapshots must show
-no new surviving runner-account process relative to the pre-step snapshot.
-Detached children, reused PIDs, unrelated new account processes and failed
-inspection all prevent release.
+period and two consecutive clear snapshots. Both snapshots must show no new
+surviving process in the runner's macOS resource coalition and no new launchd
+service in its GUI or user domain relative to the pre-step snapshot. Detached
+children, reused PIDs, cross-user descendants, new launchd services and failed
+inspection all prevent release. Unrelated processes outside the coalition do
+not block release.
 
 After verified cleanup, the wrapper records `alloy-ci-result` with the original
 exit code and `cleanup=verified`, then writes the clean lease under the lock.
@@ -98,6 +100,9 @@ killed wrapper or uncertain cleanup leave the lease dirty. Later locked steps
 refuse to run. The Homebrew cleanup step uses strict `--cleanup`, which cannot
 clear a preexisting dirty lease. A signal arriving after successful child
 reaping during the clean-record write can still leave a clean marker.
+The CI and approval/storage workflows queue new revisions instead of canceling
+active jobs, because cancellation during a locked Mac step intentionally leaves
+the lease dirty.
 
 To recover a dirty lease, inspect the host and confirm no CI work or
 descendants remain. Reset the marker only while holding the same exclusive

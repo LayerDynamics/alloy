@@ -6,7 +6,8 @@ require "fileutils"
 
 class CiPartitionTest < Minitest::Test
   def setup
-    @jobs = YAML.load_file(File.expand_path("../../.github/workflows/ci.yaml", __dir__)).fetch("jobs")
+    @workflow = YAML.load_file(File.expand_path("../../.github/workflows/ci.yaml", __dir__))
+    @jobs = @workflow.fetch("jobs")
   end
 
   def commands(job)
@@ -40,6 +41,13 @@ class CiPartitionTest < Minitest::Test
       .filter_map { |step| step.dig("with", "name")&.split("-${{")&.first }
     @jobs.fetch("linux_core").fetch("steps").select { |step| step.dig("with", "name") }.each do |upload|
       assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
+    end
+  end
+
+  def test_new_pr_revisions_do_not_cancel_active_mac_lease_holders
+    approval = YAML.load_file(File.expand_path("../../.github/workflows/approval-storage-evidence.yaml", __dir__))
+    [@workflow, approval].each do |workflow|
+      assert_equal false, workflow.fetch("concurrency").fetch("cancel-in-progress")
     end
   end
 

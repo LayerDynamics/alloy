@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: approval-storage-evidence-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   linux:
