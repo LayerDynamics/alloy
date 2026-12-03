@@ -365,7 +365,10 @@ export async function main() {
     await execute(brew, ["test", formula], {
       env: { ...env, HOMEBREW_TEMP: fs.realpathSync("/tmp") }, log, timeoutMs: 180_000,
     });
-    const artifact = process.env.ALLOY_QWEN3_ARTIFACT || path.join(os.homedir(), "alloy-omlx-models/alloy-qwen3-4b-4bit");
+    const modelRoot = process.env.ALLOY_MODELS_ROOT ||
+      (process.platform === "darwin" && fs.existsSync("/Volumes/defdisk/alloy-omlx-models")
+        ? "/Volumes/defdisk/alloy-omlx-models" : path.join(os.homedir(), "alloy-omlx-models"));
+    const artifact = process.env.ALLOY_QWEN3_ARTIFACT || path.join(modelRoot, "alloy-qwen3-4b-4bit");
     await execute(process.execPath, [path.join(ROOT, "scripts/homebrew/smoke.mjs"), "--prefix", result.prefix, "--expected-commit", commit, "--output", path.join(output, "installed"), "--artifact", artifact], { env, log, timeoutMs: 600_000, killGraceMs: 6000 });
     if (stopping) throw new Error("Homebrew acceptance cancelled");
     result.status = "passed";

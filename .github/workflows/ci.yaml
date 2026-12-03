@@ -248,9 +248,10 @@ jobs:
         shell: python3 scripts/ci/mac_locked_step.py --verify-clean-failure {0}
     timeout-minutes: 180
     env:
-      # A pre-provisioned flat artifact directory; empty uses the documented local default.
+      # This self-hosted Mac stores pinned checkpoints on its external volume.
       CI_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
-      ALLOY_QWEN3_ARTIFACT: ${{ vars.ALLOY_QWEN3_ARTIFACT }}
+      ALLOY_MODELS_ROOT: /Volumes/defdisk/alloy-omlx-models
+      ALLOY_QWEN3_ARTIFACT: /Volumes/defdisk/alloy-omlx-models/alloy-qwen3-4b-4bit
       ALLOY_ACCEPTANCE_OUTPUT_DIR: ${{ github.workspace }}/target/phase-1-acceptance
 
     steps:
@@ -386,7 +387,8 @@ jobs:
     timeout-minutes: 180
     env:
       CI_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
-      ALLOY_QWEN3_ARTIFACT: ${{ vars.ALLOY_QWEN3_ARTIFACT }}
+      ALLOY_MODELS_ROOT: /Volumes/defdisk/alloy-omlx-models
+      ALLOY_QWEN3_ARTIFACT: /Volumes/defdisk/alloy-omlx-models/alloy-qwen3-4b-4bit
       ALLOY_ACCEPTANCE_OUTPUT_DIR: ${{ github.workspace }}/target/phase-1-acceptance
     steps:
       - name: checkout
@@ -405,6 +407,14 @@ jobs:
           git clean -ffdx -e /target/
           rm -rf -- target/w4-acceptance target/w5-acceptance target/phase-1-acceptance
           test -z "$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none)"
+
+      - name: Verify external model volume
+        run: |
+          set -euo pipefail
+          mount | grep -F ' on /Volumes/defdisk ('
+          test -d "$ALLOY_MODELS_ROOT"
+          test -f "$ALLOY_QWEN3_ARTIFACT/model.safetensors"
+          test -d "$ALLOY_MODELS_ROOT/alloy-qwen3-14b-4bit"
 
       - name: Node runtime
         uses: actions/setup-node@v5
@@ -455,8 +465,8 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 45
         env:
-          ALLOY_M9_MODEL_A_DIR: ${{ vars.ALLOY_QWEN3_ARTIFACT }}
-          ALLOY_M9_MODEL_B_DIR: ${{ vars.ALLOY_M9_MODEL_B_DIR }}
+          ALLOY_M9_MODEL_A_DIR: /Volumes/defdisk/alloy-omlx-models/alloy-qwen3-4b-4bit
+          ALLOY_M9_MODEL_B_DIR: /Volumes/defdisk/alloy-omlx-models/alloy-qwen3-14b-4bit
         run: |
           set -euo pipefail
           mkdir -p "$ALLOY_ACCEPTANCE_OUTPUT_DIR"
