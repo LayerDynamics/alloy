@@ -67,7 +67,8 @@ def summarize(repo, pr_number, run_ids, attempts):
                              "status": job["status"], "conclusion": job.get("conclusion"),
                              "first_failed_step": ({"number": failed["number"], "name": failed["name"]}
                                                    if failed else None)})
-        failures = [job for job in job_rows if job["conclusion"] in {"failure", "timed_out"}]
+        failures = [job for job in job_rows if job["conclusion"] in {"failure", "timed_out"}
+                    or job["first_failed_step"] is not None]
         incomplete = [job for job in job_rows if job["status"] != "completed"]
         same_head = run["head_sha"] == head
         # A completed failed job is reportable even before the workflow concludes.
