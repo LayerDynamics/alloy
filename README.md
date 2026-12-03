@@ -1,310 +1,97 @@
-# alloy
+# Alloy
 
-An Apple-Silicon-native agent harness with a pure-Rust MLX engine.
+![Status: early development](https://img.shields.io/badge/status-early%20development-orange)
+[![MLX](https://img.shields.io/badge/inference-MLX-blue)](https://github.com/ml-explore/mlx)
+[![Rust](https://img.shields.io/badge/core-Rust-DEA584?logo=rust)](https://www.rust-lang.org/)
+[![Apple Silicon](https://img.shields.io/badge/platform-Apple%20Silicon-black?logo=apple)](https://github.com/ml-explore/mlx)
+[![Apache 2.0 license](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-`alloyd` is a single Rust daemon that runs the harness and the MLX inference
-engine in one process, with inference and data processing on-device. The
-TypeScript client (`alloy` CLI) is thin and talks to the daemon over a local
-JSON-RPC API on a Unix domain socket (`api_version=1`).
+Alloy runs AI agents locally on Apple Silicon, with MLX handling inference and
+a single Rust daemon managing conversations and tools. It's built for sessions
+that outlast a quick chat: it tracks memory use, adjusts work when memory gets
+tight, and summarizes older conversation history into checkpoints it verifies
+before using. The original history stays saved, and compatible KV cache can
+be kept in RAM or on SSD and reused after a restart. You use it from the
+terminal to chat, approve tool calls, and see what the model and your Mac are
+doing.
 
-**Status:** Phase 1 is accepted, including real Qwen3 streaming, process
-restart, unified CPU/Metal execution, and the memory-parity acceptance gates.
-See [the final exit review](docs/acceptance/phase-1-exit-review.md) and
-[issue #9](https://github.com/LayerDynamics/alloy/issues/9). Phase 2 tools
-and policy are planned; the first Homebrew installation is being prepared.
+**Early development.** Model availability depends on the profile and its
+qualification; see [model support](docs/architecture.md#model-support).
+The Homebrew tap pins a preview revision; current-source features can differ.
 
-- License: Apache-2.0 (see [LICENSE](LICENSE))
-- Spec: `docs/specs/SPEC-1-mlx-agent-harness.md.md` (v1.10)
-- Phase 1 plan: `docs/specs/PHASE-1-EXECUTION-PLAN.md`
-- Decisions: `docs/decisions/` (DR-numbered)
-- Config directory: `~/.alloy/` by default; `ALLOY_CONFIG_DIR` selects another directory
+## Models
 
-## What exists today
+Native text implementations are already in the codebase for **Qwen3 text and
+Coder, Llama 3, Gemma 3 and 4, Ornith, Qwen3.5, Phi, SmolLM3 and Ministral 3**.
+They share the daemon's agent, tool and cache pipeline. Availability depends on
+the profile's qualification; see [model support](docs/architecture.md#model-support).
 
-| Piece | Location | Notes |
+The [development plan](docs/architecture.md#model-roadmap) also includes:
+
+| Use | Models | Plan |
 | --- | --- | --- |
-| MLX RAII bindings | `crates/mlx-ffi/` | Vendored mlx-c; arrays, streams, quantize ops |
-| Shared infra | `crates/inference-infra/` | KV, RoPE, attention, sampling |
-| Qwen3 family | `crates/families/qwen3/` | Loader, CPU reference, MLX forward |
-| Engine core | `crates/engine/` | Admission, scheduler, FamilyRuntime, Qwen backend |
-| Harness core | `crates/harness-core/` | Supervisor, SQLite store, telemetry client |
-| Daemon | `crates/alloyd/` | UDS NDJSON JSON-RPC B.6 Phase-1 subset |
-| CLI | `ts/cli/` | Guided `start`, standalone `setup`, readiness `doctor`, chat and monitor; Node `26.13.0` |
-| Corpus | `bench/corpus/` | Frozen models/scenarios; telemetry schema in `docs/events/` |
+| Vision and OCR | Qwen2.5-VL, 3B/7B class | Phase 7 |
+| Speech recognition | Whisper large-v3-turbo | Phase 7 |
+| Speech generation | Kokoro-82M, bf16/8-bit/4-bit | Phase 7 |
+| Draft decoding | Qwen3-0.6B paired with Qwen3-4B | Phase 5 |
+| Embeddings and reranking | No specific models named in FR-10 | Phase 7, if time permits |
 
-Merged foundations include the W6 CLI (#18), memory parity (#19), and M9
-residency/emergency cancellation with unified CPU/GPU validation (#22).
-PR [#25](https://github.com/LayerDynamics/alloy/pull/25) completed real 4B/14B
-constrained-budget residency, incremental Qwen3 streaming, and daemon restart
-with durable history plus restored native SSD KV. The Mac workflow runs these
-gates from its checked-out commit and retains the evidence. The
-[Phase 1 exit review](docs/acceptance/phase-1-exit-review.md) records the
-completed runs and their source identities.
+The plan also includes an optional oMLX backend and a checkpoint conversion
+tool. See the [full model roadmap](docs/architecture.md#model-roadmap) for the
+14 text profiles, larger model capacity targets and optional extensions.
 
-The daemon supports bounded hot RAM and persistent safetensors KV. See
-[the M10 storage contract](docs/designs/tiered-kv.md) for configuration,
-reservation ownership, corruption handling, and restart semantics.
+## Install
 
-Clients using the local JSON-RPC API can load or replace explicitly supplied
-skill instructions for a session with `session.skill.load`:
-
-```json
-{"jsonrpc":"2.0","id":1,"api_version":1,"method":"session.skill.load","params":{"session_id":"SESSION_ID","name":"review","instructions":"Summarize the changes before reviewing them."}}
-```
-
-Loading the same name replaces its active instructions on subsequent turns;
-the recorded versions remain in session history. Skills survive restart and
-compaction, and tool authorization remains governed by tool policy. This
-method accepts instruction text; filesystem skill discovery is not yet
-available. A client can query the capabilities of a loaded model with
-`models.capabilities` and an `artifact_id` parameter; `supports_prefix_reuse`
-means that the loaded model supports exact prefix reuse and a retention path is
-enabled. It does not guarantee a hit: quotas, available memory, eviction, and
-the particular prompt determine whether reusable state can actually be kept.
-
-## Repo map
-
-| Path | Contents |
-| --- | --- |
-| `crates/mlx-ffi/` | RAII bindgen over vendored mlx-c |
-| `crates/inference-infra/` | Shared KV / RoPE / attention / sampling |
-| `crates/families/qwen3/` | Qwen3 family crate |
-| `crates/engine/` | In-process engine core + Qwen3 MLX backend |
-| `crates/harness-core/` | Supervisor, session store, telemetry |
-| `crates/alloyd/` | Daemon binary (`alloyd`) |
-| `ts/cli/` | Thin TypeScript CLI (`alloy`) |
-| `vendor/` | Vendored `mlx-c` + MLX sources (see [PINS.md](PINS.md)) |
-| `scripts/` | Vendoring, coverage, CI helpers |
-| `bench/corpus/` | Frozen benchmark corpus |
-| `docs/` | Specs, designs, decision records |
-
-## Install with Homebrew
-
-Homebrew is the recommended installation on **Apple Silicon, macOS 14 or
-newer**. The first formula builds from a pinned source commit and requires
-Xcode 15 or newer with its command-line and Metal compiler tools. The first
-native build can take several minutes. Homebrew shows build stages; add
-`--verbose` to the install command for detailed compiler output.
-
-**Availability:** this source change and the matching
-[Homebrew tap](https://github.com/LayerDynamics/homebrew-alloy) formula must
-both merge before the following install command is available. This is a
-development preview; no prebuilt bottle or tagged binary release is claimed.
+Requires Apple Silicon, macOS 14+, Homebrew, and Xcode 15+ with Metal tools.
+The first installation builds from source.
 
 ```bash
 brew tap LayerDynamics/alloy
 brew trust --formula layerdynamics/alloy/alloy
 brew install LayerDynamics/alloy/alloy
-alloy --version
-alloyd --check-native
+```
+
+## Start
+
+```bash
 alloy start
 ```
 
-Use the fully qualified formula name to select this project's tap. It installs
-the `alloy` CLI, its matching `alloyd`, the Metal kernel library, and the
-unprivileged monitor together. Homebrew manages a private pinned Node runtime;
-your shell's Node version does not need to change. Installation downloads no
-model and starts no daemon or background service.
-
-`alloyd --check-native` checks both MLX CPU and Metal execution without a model.
-It does not establish model-generation acceptance. If another package already
-owns an `alloy` command, resolve that conflict before linking this formula;
-do not overwrite the other command blindly. See
-[the Homebrew installation contract](docs/designs/homebrew.md).
-
-### Start and use Alloy
-
-`start` checks for a compatible running daemon first. When a new daemon is
-needed, it checks that a launch command is available, verifies the configured
-model or looks in the known local artifact locations, and guides setup if no
-valid model is found. Enter a local directory, `download`, or `cancel` at the
-prompt. Downloading requires an explicit choice and uses the frozen
-Qwen3-4B-4bit revision and file hashes. Existing model directories are never
-overwritten. Noninteractive invocations require a valid existing model or an
-explicit `--download`; they do not wait for input.
-
-After verification, settings are saved atomically in the configuration
-directory. The Homebrew CLI selects its packaged daemon; it does not compile
-Rust during startup. An explicit `--alloyd-bin /path/to/alloyd` selects another
-daemon. Existing configuration, model files, sessions and KV cache remain
-outside Homebrew's Cellar, normally under `~/.alloy/`.
-
-Wait for **`READY — Alloy API 1`**, then keep that terminal open. In another
-terminal:
+Choose an existing model directory or explicitly choose download. Wait for
+`READY — Alloy API 1`, keep that terminal open, then use another terminal:
 
 ```bash
-alloy monitor
-# Or connect a chat client:
 alloy chat
 ```
 
-Ctrl+C in the `start` terminal stops its owned daemon. An already-running
-compatible daemon is reused without changing or stopping it. API readiness
-confirms the listener and protocol; real model loading and generation still
-need to succeed on the first chat request. Native Apple-Silicon builds keep
-their existing shared CPU/Metal default; no `--metal` flag is required.
-Run one `start` command for the selected socket and wait for `READY` before
-connecting clients. Chat uses a text prompt; `monitor` opens the dashboard.
-Chat reports when it is still waiting for the first response and displays
-runtime warnings on stderr; one-shot stdout remains model text.
+Run `alloy monitor` in another terminal to view system and model activity.
 
-These commands handle configuration and diagnostics independently:
+Ctrl+C stops the daemon started by that terminal. Use `alloy doctor` for setup
+or connection problems. See [Getting started](docs/getting-started.md) for
+model setup, saved sessions and upgrades.
 
-```bash
-alloy setup --artifact /path/to/qwen3-4b-4bit
-alloy setup --download
-alloy doctor
-alloy doctor --json
-```
+## Documentation
 
-Choose the setup command for your source: a local artifact or an explicit
-download. `setup` (also `--setup`) verifies and saves configuration, then exits;
-it does not open chat. `doctor` is read-only and reports configuration, model
-preflight, daemon API and launch readiness with a next action. It does not
-hash all weights, build the daemon, or prove generation. See
-[the startup contract](docs/designs/startup.md) for discovery paths, failure
-handling and validation limits.
-
-### Upgrade
-
-```bash
-brew update
-brew upgrade LayerDynamics/alloy/alloy
-```
-
-An upgrade does not replace a running daemon. Stop the existing foreground
-`start` with Ctrl+C, then run `alloy start` to use the updated daemon. A
-compatible listener is otherwise reused, even after the installed files
-change. Model files, configuration, sessions and cache are preserved. Use the
-same `ALLOY_CONFIG_DIR`, if set, in every Alloy terminal.
+- [Getting started](docs/getting-started.md)
+- [Tools and approvals](docs/tools/configuration.md) — current source builds
+- [System monitor](docs/monitor.md)
+- [Runtime architecture and model support](docs/architecture.md)
+- [Local API](docs/api.md)
+- [All documentation](docs/README.md)
 
 ## Contributor checkout
 
-For source development, install Node `26.13.0`, the pinned Rust toolchain
-(`rust-toolchain.toml`), CMake ≥ 3.16, a C++20 compiler, and the native Mac
-Metal build tools. From the repository root:
-
-```bash
-npm --prefix ts/cli ci
-npm --prefix ts/cli run build
-node ts/cli/bin/alloy.js start
-```
-
-Use `node ts/cli/bin/alloy.js` in place of `alloy` for the commands above.
-This source launcher builds the checkout's daemon with Cargo and runs the
-executable Cargo reports, including with a custom `CARGO_TARGET_DIR`. The
-first build compiles vendored MLX; later builds are incremental. An explicit
-`--alloyd-bin /path/to/alloyd` selects a prebuilt daemon instead. Development
-builds optimize SHA-256 verification, including the ARM SHA backend on Apple
-Silicon, while still checking every expected digest.
+See [Contributor setup](docs/contributing.md) for build dependencies, source
+launch commands and development conventions.
 
 ### Local pre-push checks
 
-Rust directory modules use `module/mod.rs` throughout the crate source trees.
-Keep child declarations in that file; leaf modules remain `child.rs`. When
-moving a module, update relative includes and evidence-collector source paths.
+The hook uses `scripts/ci/runner-service.sh` to manage the registered runner in
+this checkout's ignored `.local-runner/` directory. Run
+`scripts/ci/runner-service.sh status` to inspect it. See
+[pre-push setup](docs/contributing.md#local-pre-push-checks) for registration
+prerequisites and checks.
 
-Enable the repository's tracked hook once per checkout:
+## License and security
 
-```bash
-git config --local core.hooksPath scripts/hooks
-```
-
-On macOS, each push first checks the registered GitHub Actions runner through
-`~/.local/bin/alloy-runner`. It installs the runner's background service if
-missing, starts it when stopped, and requires a live process before continuing.
-A running runner is left available for its current job. The wrapper must change
-into the existing runner installation directory before invoking `svc.sh`.
-
-The hook then checks `docker info`, opens Docker Desktop if needed, and waits
-for the daemon before running the existing native MLX, Qwen3, engine, harness,
-and daemon checks. A startup or test failure blocks the push. Docker startup
-does not move the native Mac CPU/GPU tests into containers.
-
-The default startup polling window is 120 seconds per service; Docker API
-probes are individually limited to five seconds. Override the polling window
-with `ALLOY_PRE_PUSH_START_TIMEOUT_SECONDS` or the runner wrapper's absolute
-path with `ALLOY_RUNNER_COMMAND`. Runner process readiness is a local check;
-GitHub connectivity is still reported by the runner and Actions UI.
-
-Run the same checks without pushing:
-
-```bash
-bash scripts/hooks/pre-push </dev/null
-```
-
-## Live system and Alloy monitor
-
-Open a separate terminal while `alloy start` is running:
-
-```bash
-alloy monitor
-```
-
-The monitor has a colored, responsive TUI with separate system, accelerator
-and Alloy runtime panels. Usage bars and up to 60 recent samples show CPU,
-GPU, unified RAM and reservation trends; the larger view also graphs ANE
-power. Admission pauses, emergency pressure and cancellation awaiting cleanup
-have explicit labels. A wider terminal (around 120 columns) places system and
-hardware panels side by side; an 80×24 terminal keeps the core readings visible.
-`NO_COLOR=1` disables color. Small terminals retain usage bars and history in
-a compact view; very short windows prioritize pressure, pending cleanup and
-source freshness. Full panels need at least 60 columns and 22 terminal rows.
-`TERM=dumb` prints one plain snapshot.
-
-On Apple Silicon, the default monitor reads GPU utilization, CPU/GPU/ANE
-power estimates, frequency states and thermal pressure as the current user.
-All hardware sampling is unprivileged and enabled by default. Homebrew
-installs the native sampler with the CLI; a contributor build compiles it
-with Xcode Command Line Tools. Monitoring never builds or installs a helper
-at runtime. GPU utilization and native power samples keep independent status
-and timestamps.
-
-The runtime panel shows the live admission budget, reserved memory, pressure,
-request and cached model-residency metadata. The monitor stays usable when
-`alloyd` is unavailable and shows the next setup/start or connection-repair
-step. It periodically reloads saved configuration while disconnected, so it
-can follow setup in another terminal; an explicit `--socket` remains fixed.
-An older daemon without `daemon.metrics` must be stopped and restarted with
-the current build. Monitoring itself never starts a daemon or downloads a model.
-
-The monitor never invokes `sudo` or Apple's `powermetrics` command, installs
-a privileged service, or requests authorization. The old `--powermetrics`
-flag remains a compatibility alias for the same default native collector.
-ANE power is an estimated component reading in watts/milliwatts, distinct
-from ANE utilization or evidence that Alloy executes on ANE. Frequency
-readings are averages of reported frequency states; they are not a direct
-measurement of throttled hardware clocks. Unsupported counters remain
-explicitly unavailable with their source diagnostics.
-
-Press `q` or Ctrl+C to exit. Use `--interval 2000` for a two-second refresh
-or `--socket /path/to/alloyd.sock` for another daemon socket. Capture one
-snapshot, or record a stream of JSON snapshots for comparison:
-
-```bash
-alloy monitor --once --json
-alloy monitor --json > /tmp/alloy-monitor.ndjson
-```
-
-Missing measurements are `null`, distinct from zero; stale readings carry
-their age and errors. CPU/GPU share one physical memory capacity. Non-free
-system RAM includes reclaimable pages and is not an app-memory total.
-The monitor keeps these samples local. See
-[`docs/designs/live-monitor.md`](docs/designs/live-monitor.md) for the sources,
-units and validation contract. CLI tests run automatically on pull requests
-and pushes to `main`; the Mac lane also runs them on the native host.
-
-For direct native-daemon development, the existing manual path remains:
-
-```bash
-cargo run --locked -p alloyd -- --artifact /path/to/qwen3-4b-4bit --profile qwen3-4b-4bit --corpus-models bench/corpus/models.json
-```
-
-One-shot chat connects to an already-running daemon:
-
-```bash
-alloy -m "hello"
-```
-
-`alloyd` also accepts `--memory-guard
-{safe|balanced|aggressive|custom}` (default `balanced`).
+[Apache 2.0](LICENSE). Report vulnerabilities through [SECURITY.md](SECURITY.md).

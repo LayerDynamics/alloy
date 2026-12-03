@@ -1,14 +1,30 @@
-# Explicit tool configuration
+# Configure tools and approvals
 
-Start the daemon with a local, daemon-owned JSON configuration:
+This guide describes the current source build. The Homebrew preview pinned to
+`31e7a69` does not include `--tools-config`; follow the
+[contributor setup](../../README.md#contributor-checkout) to use these features.
 
-```sh
+Tool configuration controls which files, commands and HTTP destinations the
+agent can access. The daemon reads a local JSON file at startup:
+
+```bash
 alloy start --tools-config /absolute/path/to/tools.json
 ```
 
-The equivalent native option is `alloyd --artifact /absolute/model --tools-config /absolute/path/to/tools.json`. Tool configuration is selected at startup; it cannot be supplied by a model or changed through approval RPC. Supplying this option to the CLI when a daemon is already running fails with an explicit restart action instead of silently reusing different policy.
+For a native daemon launch, pass the same `--tools-config` option to `alloyd`
+alongside `--artifact`. If a daemon is already running, restart it with the new
+configuration. The CLI reports this requirement instead of reusing a daemon
+with a different policy.
 
-A complete example follows. Replace the absolute paths and destination with resources you intend to allow. The example authorizes only the exact `fs.read` argument object shown. The other four tools remain denied by the empty set of matching rules, despite their implementations being registered. No shell command is implicitly approved.
+The model cannot supply this configuration or change it through an approval
+request. Policy evaluation stays in the daemon.
+
+## Example configuration
+
+Replace the absolute paths with resources you want to make available. This
+example permits only the exact `fs.read` request in `allowed_arguments`.
+The other registered tools have no matching policy rule and remain denied,
+including shell and HTTP access.
 
 ```json
 {
@@ -34,18 +50,88 @@ A complete example follows. Replace the absolute paths and destination with reso
 }
 ```
 
-The loader caps input at 1 MiB and rejects duplicate keys, unknown fields, excessive nesting, invalid policy, missing scopes, and unregistered policy tool IDs. All five existing W4 implementations are constructed with explicit filesystem, executable/cwd, and pinned origin/IP scopes. Executable aliases are subject to the existing W4 canonical-path rules. The daemon does not resolve a missing network destination from ambient DNS.
+The file is limited to 1 MiB. The loader rejects duplicate keys, unknown
+fields, excessive nesting, invalid policy, missing scopes and policy rules
+for unregistered tools.
 
-To load ordered local plugins, add objects with `id`, `version`, absolute `program`, `args`, absolute `cwd`, and `sandbox`. Sandbox choices are `{"mode":"trusted"}` or `{"mode":"mac_os","read_files":[],"read_trees":[],"write_trees":[]}` with explicitly declared resources. Trusted mode retains W5's documented trust boundary. Restricted mode retains the existing macOS W5 sandbox; unsupported restricted execution fails closed. All plugins handshake before the configured runtime is published.
+Filesystem tools use explicit roots. Shell tools use allowed executable paths
+and working directories. HTTP tools use a configured origin and IP address;
+the daemon does not fill in a missing destination through ambient DNS.
+Executable aliases follow the builtins' canonical-path checks.
 
-The coordinator defaults are eight generation rounds, 32 calls per turn, 120 seconds for the whole turn, 8 KiB inline output, and at most 1 MiB collected output per builtin. Registry/policy limits may tighten output and execution duration. Engine rendering, token counting, context admission and cache compatibility remain authoritative; these coordinator ceilings never increase model context capacity. Tool mode also installs a 2 MiB complete-notification ceiling and a five-second socket write timeout; explicit paired RPC transport options override these defaults. Oversized notifications are rejected before writing a partial frame. Whole-turn expiry cancels the exact receipt-owned operation. Cancellation during an HTTP exchange retains W4's bounded synchronous exchange behavior.
+## Approvals
 
-`approval_requested` shows the daemon's exact invocation. The CLI accepts explicit yes/no from interactive input through a second socket while the send socket waits. EOF, Ctrl-C, and noninteractive input cancel; none grants approval. Tool data is JSON quoted, bounded in the display, and written to stderr; assistant text remains on stdout. The CLI does not evaluate policy.
+When a tool needs approval, the CLI displays the daemon's exact invocation and
+asks for yes or no. EOF, Ctrl+C and noninteractive input cancel the request;
+they do not approve it. The CLI sends the decision to the daemon over a
+separate socket while the original request waits.
 
-Artifacts are stored beside the session database at the database path with its extension replaced by `artifacts`. Model-facing serialized tool results escape angle brackets as JSON Unicode escapes; the original data remains in the durable result. History carries opaque artifact references; subsequent rendering does not open artifact files or elevate result text into system instructions. Restart recovers existing W3 intent state and never automatically reexecutes an effect.
+Tool data is quoted, bounded for display and written to stderr. Assistant text
+stays on stdout. Approving a request does not change the policy or grant access
+to a different command, path or destination.
 
-Message-attached artifact references are rendered as quoted data alongside their message; they do not grant access to the underlying files. Until their owning reconstruction paths are implemented, sessions containing skill-loaded, context-compacted, or model-changed events are rejected with an explanation rather than reconstructed without those changes.
+## Local plugins
 
-Before executing a proposed batch, the daemon checks whether its bounded results can fit the selected profile. If necessary, it lowers the inline threshold for that batch; larger complete streaming results are stored as artifacts. If even the bounded results cannot fit, or the selected tokenizer has no verified projection bound, the batch is rejected before any tool intent or effect. The current native projection bound supports the pinned Qwen3-4B corpus tokenizer.
+Add plugin objects to `plugins` in the order they should load. Each object
+specifies `id`, `version`, an absolute `program`, `args`, an absolute `cwd` and
+`sandbox`.
 
-Large error results remain intact in the append-only session history. When an error's serialized content exceeds 256 bytes, the model receives an explicitly marked short preview saying that the full result is retained in session history. `alloy sessions resume` exposes the original event; the preview does not replace it.
+The available sandbox modes are:
+
+- `{"mode":"trusted"}` — run within the trusted plugin boundary.
+- `{"mode":"mac_os","read_files":[],"read_trees":[],"write_trees":[]}` —
+  declare the resources available to the macOS sandbox.
+
+Restricted execution fails if the platform cannot provide it. All plugin
+handshakes must succeed before the configured runtime becomes available.
+See the [plugin protocol](../plugins/tool-hooks-v1.md) and
+[macOS process ownership](../plugins/macos-broker-recovery.md) for details.
+
+## Turn and output limits
+
+| Limit | Default |
+| --- | --- |
+| Generation rounds | 8 per turn |
+| Tool calls | 32 per turn |
+| Turn duration | 120 seconds |
+| Inline output | 8 KiB |
+| Collected output | At most 1 MiB per builtin |
+| Complete notification | 2 MiB |
+| Socket write timeout | 5 seconds |
+
+Registry and policy limits can reduce output sizes and execution time.
+Explicit paired RPC transport options override the notification and socket
+write defaults. Oversized notifications are rejected before any partial
+frame is written.
+
+These limits do not increase the model's context capacity. Before executing a
+batch, the daemon checks whether its bounded results can fit the selected
+profile. It can lower the inline threshold and store larger complete results
+as artifacts. If the results still cannot fit, or the tokenizer has no
+verified projection bound, it rejects the batch before recording a tool intent
+or performing an effect. The current native projection bound supports the
+pinned Qwen3-4B corpus tokenizer.
+
+When a turn expires, the daemon cancels that turn's operation. Cancellation
+during an HTTP exchange follows the builtin's bounded synchronous exchange
+behavior.
+
+## Stored results and resumed sessions
+
+Artifacts are stored beside the session database, using its path with the
+extension replaced by `artifacts`. Full results remain in durable storage.
+Model-facing JSON escapes angle brackets; history contains opaque artifact
+references. Rendering a reference does not open the file, grant access or turn
+tool text into instructions.
+
+Large errors also remain intact in session history. If an error's serialized
+content exceeds 256 bytes, the model receives a marked preview explaining
+where the full result is retained. The `sessions.resume` RPC returns the
+original events; the preview does not replace them.
+
+After restart, the daemon recovers saved tool intent state without
+reexecuting an effect automatically. Message-attached artifact references are
+quoted data and do not grant file access. Tool-session reconstruction projects
+saved skill instructions and compaction checkpoints from durable history.
+Model-change events are currently rejected because their reconstruction path
+is not implemented.

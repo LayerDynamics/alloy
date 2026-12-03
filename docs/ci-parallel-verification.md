@@ -1,156 +1,151 @@
-# Parallel CI verification
+# CI and the local runner
 
-The CI workflow runs Linux foundation, reproducibility, engine/native, and
-core/acceptance checks as separate jobs. The existing `linux-arm64` check
-succeeds only if all four jobs succeed. Reproducibility still performs two
-clean builds; it does not reuse a build from another shard. Linux W4 and W5
-collectors retain their own candidate identifiers and artifacts.
+Alloy validates the CLI, Linux build, native Mac runtime and installed package
+in GitHub Actions. Linux work runs in parallel. Mac work uses a self-hosted
+Apple Silicon runner and queues when that runner is busy.
 
-On macOS, `mac-core` runs the approval/storage, native, and W4/W5 checks and
-`mac-installed-and-real-model` runs the installed Homebrew and real-model
-regressions. The existing `mac-metal` check requires both. Both jobs use the
-same self-hosted macOS ARM64 runner labels and check out the exact PR head
-(or push/dispatch SHA), with full history and recursive submodules. W3/W4/W5
-records and installed/model evidence all use that same Mac candidate.
-Fork pull requests retain the existing restriction against running on these
-self-hosted machines.
+## Required checks
 
-Two *separate physical* Apple Silicon Macs are required to run these macOS
-jobs concurrently. Each eligible runner must satisfy all prerequisites for
-either job: the pinned Rust and Node toolchains, Xcode/Metal, Homebrew, and the
-configured local model artifacts, including the M9 models. Runner workspaces,
-model-memory resources, and Homebrew installations must be isolated. Registering
-multiple runner processes on one Mac does not provide that isolation. With one
-eligible runner, GitHub queues the macOS jobs and runs them serially.
-For pull requests, the complete approval/storage collector runs inside
-`mac-core`. It supplies six named W3 gates, Rust provenance vectors, full source
-sections, workspace check/Clippy, serial workspace all-target tests, workspace
-doctests, strict workspace rustdoc, and parallel harness tests. One additional
-parallel all-target invocation covers tool-registry, inference-infra, qwen3,
-engine, and alloyd, preserving their previous test schedules. MLX remains serial.
-W4/W5 collectors and the installed/model job remain required. A lightweight
-`approval-storage-macos-arm64` aggregate succeeds only if core and its mandatory
-approval evidence upload succeeded; failure, cancellation and skip fail closed.
-The separate workflow retains Linux PR evidence and also runs its standalone
-Mac collector on same-repository PRs, manual dispatches and its configured
-push trigger. It does not skip the Mac collector on same-repository PRs.
-On one Mac this third job queues behind the other Mac work; previous timing
-measurements with only two native jobs do not qualify this expanded schedule.
+| Job or check | What it covers |
+| --- | --- |
+| Linux foundation | Dependency pins, corpus, bindings and inventory |
+| Linux reproducibility | Two clean native builds |
+| Linux engine/native | Tool registry, MLX, inference infrastructure and model engine |
+| Linux core/acceptance | Harness, daemon, linting and builtin/plugin acceptance |
+| `linux-arm64` | Requires all four Linux jobs to pass |
+| `mac-core` | Approval/storage, native workspace and builtin/plugin acceptance |
+| `mac-installed-and-real-model` | Homebrew installation and real-model regressions |
+| `mac-metal` | Requires both native Mac CI jobs to pass |
+| `approval-storage-macos-arm64` | Requires `mac-core` and its approval/storage evidence upload to pass |
+| `approval-storage-macos-standalone` | Separate native approval/storage collection |
 
-Cooperating macOS CI shell steps also take an advisory lock at
-`/tmp/alloy-ci-mac-host.lock`, shared by runner users on that host. The
-approval/storage collector, including standalone runs, uses the same lock. It serializes locked steps if
-multiple runner agents happen to share a Mac; separate machines have separate
-locks. This coordinates trusted jobs, not other host processes, an administrator
-changing the lock file, or conflicting runner workspaces. Do not rely on it to
-turn one Mac into two independent machines.
+The standalone collector runs on same-repository PRs, manual dispatches and
+its configured push trigger. Fork PRs do not run code on the persistent Mac
+runner. A failed, cancelled or skipped prerequisite cannot satisfy an
+aggregate check.
 
-The local Alloy runner installation lives in the canonical checkout at
-`.local-runner/`, including credentials, its disposable `_work` checkout,
-build caches and service logs. This directory is ignored by Git. Manage the
-service with `scripts/ci/runner-service.sh status|start|stop`; the pre-push hook
-uses this repository-owned command by default. Service installation and launchd
-bootstrap use the plist inside `.local-runner/` directly, with no LaunchAgents
-file, symlink or global wrapper outside the repository. After login, run the
-service's `start` command or let pre-push start it. Do not create
-another runner installation outside this repository. Development source edits
-still belong in the canonical checkout, never the disposable CI checkout.
+Mac jobs check out the exact PR head, or the selected push/dispatch SHA, with
+full history and recursive submodules. Linux PR jobs may check out GitHub's
+synthetic merge commit. Evidence records the checkout SHA, PR head SHA and
+tree SHA so reviewers can identify which source was tested.
 
-The Homebrew CI, source-snapshot, and installed-smoke drivers use a separate
-process supervisor instead of signaling numeric process groups from Node. The
-supervisor retains its direct child with `waitid(WNOWAIT)` until it has killed
-and checked the original process group, then reaps it. Control messages use a
-private descriptor; a missing cleanup result is an error, not evidence that
-descendants exited. The helper requires a Python 3 interpreter exposing
-`os.waitid` and `os.WNOWAIT`; it probes an absolute interpreter path and fails
-closed if unavailable. Python startup is isolated, and loader injection
-variables are removed from the supervisor environment while the intended target
-environment is relayed privately. Deliberately detached descendants and an
-unexpectedly killed supervisor are outside the group-cleanup guarantee.
-Every successful step must stop and join the resource-using descendants it
-starts before returning. A detached child that closes inherited descriptors
-can survive a successful step, and the lock alone cannot detect it. Treat
-physical runner exclusivity and each script's cleanup contract as prerequisites
-for accepting timing and resource measurements.
+## Runner location and service commands
 
-Mac CI uses `mac_locked_step.py --verify-clean-failure` for both PR
-lanes, standalone approval/storage collection and manual native observations.
-When a step exits with an ordinary nonzero status (1 through 123), the wrapper
-allows up to three seconds for transient processes to settle, and requires two
-consecutive clear runner-account process snapshots. Each must contain no new surviving
-process relative to the snapshot taken under the lease before launch.
-Detached children, reused process IDs and unrelated new account processes
-prevent release. Failed inspection also prevents release.
+The local Alloy runner lives in `.local-runner/` inside the canonical checkout.
+Its credentials, disposable `_work` checkout, build caches, distributions and
+service logs stay there. The directory is ignored by Git. Edit source in the
+canonical checkout, not the runner's disposable checkout.
 
-After verified cleanup the wrapper logs `alloy-ci-result` with the original
-exit code and `cleanup=verified`, writes the clean lease under the lock and
-returns the original nonzero status. GitHub keeps the step and required check
-red. W4 and W5 run after earlier failures when source cleanup succeeded and the
-job has not been cancelled. The installed/model acceptance steps also retain
-their independent failure scheduling. Evidence uploads run after failures.
+From the repository root:
 
-The approval/storage collector shares the same process inspection helper.
-Its explicit terminal libtest verdict still uses a separate workflow step.
-Direct invocations of the lock wrapper retain strict failure behavior unless
-the caller supplies `--verify-clean-failure`.
+```bash
+scripts/ci/runner-service.sh status
+scripts/ci/runner-service.sh start
+scripts/ci/runner-service.sh stop
+```
 
-A signal, interruption, reserved timeout/launch status (124 or above), a killed
-wrapper or uncertain cleanup leaves the lease dirty. The owned Homebrew cleanup
-step retains its strict `--cleanup` mode, which cannot clear a preexisting dirty
-lease. A signal arriving after reap during the clean-record write can still
-leave a clean marker, as with the prior successful-step path.
-Later locked steps fail rather than assume detached work has stopped. After
-checking that no CI work or descendants remain on that host, an operator must
-reset the marker while holding the same exclusive file lock. Do not delete or
-replace the lock file while jobs may be running. Older branches or unrelated
-workflows that do not use this lock are not coordinated by it.
+The pre-push hook uses this service command by default. It manages an existing
+registered runner; see the [README setup instructions](../README.md#local-pre-push-checks)
+for prerequisites. Service configuration is written and loaded directly from
+`.local-runner/launchagent.plist`. No global wrapper, external LaunchAgents
+file or symlink is needed. After login, run `start` or let pre-push start the
+service. Keep runner installations inside this repository.
 
-W4 and W5 uploads fail if evidence is absent. Their artifacts include the
-checked-out SHA, pull-request head SHA, and checked-out tree SHA. Linux PR
-checkouts can be GitHub's synthetic merge commit; the Mac lanes use the exact
-PR head. Compare these identities and the logs
-before attributing evidence to a submitted head.
+## Mac scheduling and prerequisites
 
-The goal is to reduce execution time, not to skip checks. Ten minutes is a
-target rather than a guaranteed deadline: cold native builds, runner capacity,
-queue times, model loading, and artifact uploads can exceed it. Measure the
-complete run and each shard on the candidate before claiming a duration.
+All three native jobs use the `[self-hosted, macOS, arm64]` labels. A runner
+must have the pinned Rust and Node toolchains, Xcode/Metal, Homebrew and the
+configured local model artifacts, including the large-model memory fixtures.
 
-Normal MLX builds now exclude the optional `bindgen` build dependency. Bindgen's
-proc-macro feature unification previously changed the build-script fingerprint
-between Cargo package selections and caused repeated native CMake/Metal builds
-inside one workflow. Checked-in bindings remain the normal build input;
-`scripts/bindgen_check.sh` explicitly enables `regenerate-bindings` for the
-pinned Linux regeneration gate. This removes that source of redundant work
-without dropping verification or adding competing runners to the same Mac.
-Complete candidate workflow timing is still required before claiming the
-ten-minute target.
+One runner executes the jobs serially. Running native jobs concurrently
+requires separate physical Macs with isolated workspaces, model-memory
+resources and Homebrew installations. Adding runner processes to one Mac does
+not provide that isolation.
 
-Mac checkout cleanup retains only the root `target/` Cargo build cache. Checkout
-still selects the exact candidate, resets tracked files, and removes every other
-untracked/ignored source path before qualification. Previous W4, W5, and Phase 1
-evidence under `target/` is removed before any gate can upload artifacts.
-Uploads from `target/` require successful cleanup, including when checkout or
-the host lease fails; later gate failures still retain current-run evidence. A
-regression test executes those
-cleanup commands against stale tracked, ignored, untracked and nested-target
-fixtures. This avoids deleting native build outputs between the two jobs and
-between runs. Cargo's normal input/toolchain/dependency checks remain enabled;
-no stale-binary or skip-build option is used. The Homebrew acceptance continues
-to build a separate fresh installation and verify its candidate manifest, with
-the original build tree made unavailable during installed testing. Cache misses
-and toolchain/vendor changes still require rebuilds and can exceed the timing
-target.
+The approval/storage collector inside `mac-core` runs six named approval and
+storage gates, Rust provenance vectors, source capture, workspace checks and
+Clippy, serial workspace tests, doctests, strict rustdoc and parallel harness
+tests. A further parallel invocation covers tool-registry, inference-infra,
+qwen3, engine and alloyd. MLX tests remain serial. Builtin/plugin collectors
+and installed/model acceptance remain required.
 
-The Homebrew formula also retains a dedicated dependency cache under
-`HOMEBREW_CACHE/alloy-cargo`, checks it with locked offline fetch first, and
-fetches online only on a miss. Its native target directory stays inside the
-fresh Homebrew build tree. This removes repeated registry downloads without
-reusing compiled installation outputs. HTTP timeouts are per request; network
-outages and empty caches are not covered by a guaranteed ten-minute bound.
+## Host lease and cleanup
 
-The CI installation driver prepares locked Cargo dependencies with the pinned
-toolchain before Homebrew invocation and records the cache state, commands,
-Cargo version and lockfile digest. This is a fresh compiled installation with
-prepared dependencies; its total includes preparation. Homebrew sandboxing,
-fresh native compilation and installed acceptance remain unchanged.
+Cooperating Mac steps share the advisory lock at
+`/tmp/alloy-ci-mac-host.lock`. The approval/storage collectors and manual native
+observations use the same lock. It coordinates participating jobs on one
+physical host; it does not coordinate unrelated processes, older branches
+without the lock, an administrator replacing the file or conflicting runner
+workspaces. Each step must stop and join the resource-using children it starts
+before returning successfully.
+
+Mac acceptance uses `mac_locked_step.py --verify-clean-failure`. An ordinary
+failure with status 1–123 keeps its nonzero result and red GitHub check. The
+wrapper may release the host only after a bounded three-second settling
+period and two consecutive clear process snapshots. Both snapshots must show
+no new surviving runner-account process relative to the pre-step snapshot.
+Detached children, reused PIDs, unrelated new account processes and failed
+inspection all prevent release.
+
+After verified cleanup, the wrapper records `alloy-ci-result` with the original
+exit code and `cleanup=verified`, then writes the clean lease under the lock.
+The approval/storage collector uses the same inspection helper and reports
+its terminal test verdict in a separate step. Direct wrapper invocations keep
+strict failure behavior unless `--verify-clean-failure` is supplied.
+
+Signals, interruption, reserved timeout/launch statuses of 124 or above, a
+killed wrapper or uncertain cleanup leave the lease dirty. Later locked steps
+refuse to run. The Homebrew cleanup step uses strict `--cleanup`, which cannot
+clear a preexisting dirty lease. A signal arriving after successful child
+reaping during the clean-record write can still leave a clean marker.
+
+To recover a dirty lease, inspect the host and confirm no CI work or
+descendants remain. Reset the marker only while holding the same exclusive
+file lock. Do not delete or replace the lock file while jobs may be running.
+
+The Homebrew, source-snapshot and installed-smoke drivers also supervise their
+own process groups. They retain the direct child with `waitid(WNOWAIT)` until
+the original group has been killed and checked, then reap it. Control messages
+use a private descriptor. Missing cleanup confirmation is an error. This
+requires a Python 3 interpreter with `os.waitid` and `os.WNOWAIT`. Deliberately
+detached descendants and an unexpectedly killed supervisor are outside that
+group-cleanup guarantee.
+
+Builtin/plugin steps can run after an earlier failure if source cleanup
+succeeded and the job was not cancelled. Installed acceptance steps have
+independent failure scheduling. Evidence uploads run after failures; missing
+required artifacts fail the upload.
+
+## Build caches and evidence
+
+Mac source cleanup retains only the root `target/` Cargo cache. It resets
+tracked files to the selected candidate and removes other ignored or untracked
+source paths. Previous builtin, plugin and Phase 1 evidence under `target/`
+is removed before a new gate can upload artifacts. Uploads from that directory
+require successful source cleanup, even if checkout or host admission failed.
+Later test failures still retain the current run's evidence.
+
+Cargo's normal source, toolchain and dependency checks remain enabled. Normal
+MLX builds use checked-in bindings; the pinned Linux binding check explicitly
+enables `regenerate-bindings`. Keeping that optional dependency out of normal
+builds avoids unnecessary CMake/Metal rebuilds across package selections.
+
+Homebrew acceptance builds a fresh installation. It retains Cargo dependencies
+under `HOMEBREW_CACHE/alloy-cargo`, checks them with locked offline fetch first
+and fetches online on a miss. The CI driver prepares that cache with the pinned
+toolchain and records the Cargo version, lockfile digest, commands and cache
+state. Compilation still uses a fresh Homebrew target directory. The original
+build tree is made unavailable before installed-package tests run.
+
+## Timing
+
+Report the complete workflow time, including queueing, dependency preparation,
+builds, model loading and uploads. Also report individual job durations and
+lease waits when diagnosing contention. Cold caches, network outages and
+runner capacity can all change the result; request timeouts are not a total
+workflow deadline.
+
+The standalone Mac PR collector adds a third native job to the queue. Earlier
+measurements taken with two native jobs do not establish the duration of this
+schedule. For model-validation and reserved-window timing tools, see the
+[native validation guide](../scripts/ci/README.md).
