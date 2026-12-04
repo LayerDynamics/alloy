@@ -4,7 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import type { CliArgs } from "./args.js";
 import type { AlloySettings } from "./settings.js";
 import { RpcClient, type SessionEvent } from "./rpc-client.js";
-import { formatRequestFailed, textFromEvent } from "./render.js";
+import { escapeTerminalControls, formatRequestFailed, textFromEvent, trustedTerminalText } from "./render.js";
 
 type CreateResult = { session_id: string };
 type ResumeResult = { session_id: string; event_count?: number };
@@ -48,6 +48,9 @@ export async function sendChatTurn(
 ): Promise<number> {
   const output = options.output ?? process.stdout;
   const errorOutput = options.errorOutput ?? process.stderr;
+  const outputIsTerminal = (output as Writable & { isTTY?: boolean }).isTTY === true;
+  const errorOutputIsTerminal = (errorOutput as Writable & { isTTY?: boolean }).isTTY === true;
+  const assistantText = (text: string): string => outputIsTerminal ? escapeTerminalControls(text) : text;
   const firstMs = options.waitingInitialMs ?? 5000;
   const repeatMs = options.waitingRepeatMs ?? 15_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -77,7 +80,8 @@ export async function sendChatTurn(
       if (settled || failed || event.session_id !== sessionId) return;
       if (["approval_requested", "tool_requested", "tool_call_started", "tool_result"].includes(event.event)) {
         stopWaiting();
-        report(formatToolEvent(event.event, event.body));
+        const formatted = formatToolEvent(event.event, event.body);
+        report(event.event === "approval_requested" && errorOutputIsTerminal ? trustedTerminalText(formatted) : formatted);
         if (event.event === "approval_requested") {
           const callId = event.body.call_id;
           if (typeof callId !== "string" || !callId || seenApprovals.has(callId)) return;
@@ -120,7 +124,7 @@ export async function sendChatTurn(
       if (text !== null && text.length > 0) {
         stopWaiting();
         streamed += text;
-        output.write(text);
+        output.write(assistantText(text));
       }
     });
     stopWaiting();
@@ -130,7 +134,7 @@ export async function sendChatTurn(
     const finalText = finalAssistantText(result, sessionId);
     if (streamed.length === 0) {
       report("Received the final response without streamed text.");
-      output.write(finalText);
+      output.write(assistantText(finalText));
     } else if (streamed !== finalText) {
       throw new Error("session.send final assistant_text does not match the streamed response");
     }
@@ -155,6 +159,7 @@ export async function runChat(
   options: ChatOptions = {},
 ): Promise<number> {
   const errorOutput = options.errorOutput ?? process.stderr;
+  const errorOutputIsTerminal = (errorOutput as Writable & { isTTY?: boolean }).isTTY === true;
   const report = (text: string): void => { errorOutput.write(`${text}\n`); };
   let client: ChatRpcClient;
   try {
@@ -205,9 +210,9 @@ export async function runChat(
       control ??= await (options.connect ?? RpcClient.connect)(settings.socket);
       sending = true;
       return await sendChatTurn(client, sessionId, content, { ...options, control,
-        approval: options.approval ?? (interactive && rl ? async (_body, signal) => {
+        approval: options.approval ?? (interactive && rl && errorOutputIsTerminal ? async (_body, signal) => {
           askingApproval = true;
-          try { return await askApproval(rl!, signal, report); }
+          try { return await askApproval(rl!, signal, report, true); }
           finally { askingApproval = false; }
         } : async () => null),
       });

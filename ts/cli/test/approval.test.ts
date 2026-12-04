@@ -50,6 +50,17 @@ test("approval requires real yes or no; EOF, abort and Ctrl-C cancel", async () 
     assert.match(messages.join("\n"), /Type yes/); rl.close();
   }
 });
+test("interactive approval resets terminal state before accepting a decision", async () => {
+  const input = new PassThrough();
+  const terminal = capture();
+  const rl = readline.createInterface({ input, output: terminal.stream, terminal: true });
+  const messages: string[] = [];
+  const pending = askApproval(rl, new AbortController().signal, (message) => messages.push(message));
+  input.write("no\n");
+  assert.equal(await pending, false);
+  assert.ok((messages[0] ?? "").startsWith("\u0018\u001b\\\u001b]8;;\u001b\\\u001b[0m\u001b[?25h\r\nAllow this exact tool call?"));
+  rl.close();
+});
 test("tool previews quote escapes and bound output", () => {
   assert.doesNotMatch(formatToolEvent("tool_result", { text: "\u001b[2J" }), /\u001b/);
   assert.ok(formatToolEvent("tool_result", { text: "x".repeat(100000) }).length < 8300);
@@ -65,7 +76,7 @@ test("noninteractive input cancels without inventing an approval", async () => {
   assert.equal(await pending, 3); assert.deepEqual(calls, ["session.pause"]);
 });
 
-test("CLI sends the real readline decision over a second socket while send waits", { timeout: 10000 }, async () => {
+test("CLI pseudo-terminal displays the exact invocation approved over the control socket", { timeout: 10000 }, async () => {
   const net = await import("node:net");
   const fs = await import("node:fs/promises");
   const os = await import("node:os");
@@ -94,10 +105,10 @@ test("CLI sends the real readline decision over a second socket while send waits
           if (message.method === "session.create") result({ session_id: "s" });
           else if (message.method === "session.send") {
             sendPeer = peer; sendId = message.id;
-            event("approval_requested", { call_id: "c", tool_id: "shell.run", arguments: { executable: "/bin/echo", args: ["literal"] } });
+            event("approval_requested", { call_id: "exact-call", tool_id: "shell.run", arguments: { executable: "/bin/echo", args: ["literal"] } });
           } else if (message.method === "session.approve") {
-            assert.notEqual(peer, sendPeer); assert.equal(message.params.allow, answer === "yes"); calls.push(message.method);
-            result({ ok: true }); event("tool_result", { call_id: "c", result: { is_error: !message.params.allow, content: "result" } });
+            assert.notEqual(peer, sendPeer); assert.equal(message.params.call_id, "exact-call"); assert.equal(message.params.allow, answer === "yes"); calls.push(message.method);
+            result({ ok: true }); event("tool_result", { call_id: "exact-call", result: { is_error: !message.params.allow, content: "result" } });
             event("text_delta", { text: "finished" }); event("generation_completed", {});
             reply(sendPeer!, { jsonrpc: "2.0", id: sendId, result: { ok: true, session_id: "s", assistant_text: "finished", input_tokens: 1 } });
           } else if (message.method === "session.pause") {
@@ -111,16 +122,21 @@ test("CLI sends the real readline decision over a second socket while send waits
     const input = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode(value: boolean): PassThrough };
     input.isTTY = true; input.setRawMode = () => input;
     let decided = false;
-    const errors = new Writable({ write(chunk,_encoding,callback) {
-      if (!decided && chunk.toString().includes("[yes/no]")) {
+    let displayed = "";
+    const terminal = new Writable({ write(chunk,_encoding,callback) {
+      displayed += chunk.toString();
+      if (!decided && displayed.includes("[yes/no]")) {
         decided = true; queueMicrotask(() => { if (answer === "eof") input.end(); else input.write(answer + "\n"); });
       }
       callback();
     } });
+    (terminal as Writable & { isTTY: boolean }).isTTY = true;
     try {
-      const code = await runChat({ ...defaultSettings(), socket }, parseArgv(["node", "alloy", "-m", "tool"]), { input, output: capture().stream, errorOutput: errors });
+      const code = await runChat({ ...defaultSettings(), socket }, parseArgv(["node", "alloy", "-m", "tool"]), { input, output: terminal, errorOutput: terminal });
       assert.equal(code, answer === "eof" ? 3 : 0); assert.equal(connections, 2);
       assert.deepEqual(calls, [answer === "eof" ? "session.pause" : "session.approve"]);
+      assert.match(displayed, /approval_requested: tool_id="shell\.run" call_id="exact-call"/);
+      assert.match(displayed, /Allow this exact tool call\? \[yes\/no\]/);
     } finally {
       input.destroy(); for (const peer of peers) peer.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve())); await fs.rm(dir, { recursive: true, force: true });
@@ -136,9 +152,9 @@ test("approval identity stays visible with oversized arguments and terminal cont
   assert.match(rendered, /tool_id="shell.run" call_id="exact-call-id" effect="destructive"/);
   assert.match(rendered, /preview truncated/);
   assert.ok(rendered.length < 8300);
-  const control = formatToolEvent("tool_result", { text: "\u009b2J\u202e\u2066untrusted" });
-  assert.doesNotMatch(control, /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
-  assert.match(control, /\\u009b2J\\u202e\\u2066untrusted/);
+  const control = formatToolEvent("tool_result", { text: "\u009b2J\u061c\u200e\u200f\u202e\u2066untrusted" });
+  assert.doesNotMatch(control, /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+  assert.match(control, /\\u009b2J\\u061c\\u200e\\u200f\\u202e\\u2066untrusted/);
   const artifact = formatToolEvent("tool_result", {
     call_id: "exact-call-id", is_error: true, hooks: [{ annotations: "x".repeat(32_000) }],
     result: { call_id: "exact-call-id", artifact_ref: "artifact-visible", is_error: true },

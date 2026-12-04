@@ -11,6 +11,20 @@ export type EngineDiagnostic = {
   [key: string]: unknown;
 };
 
+const unsafeTerminalText = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Keep untrusted text visible without letting it issue terminal commands or bidi state. */
+export function escapeTerminalControls(text: string): string {
+  return text.replace(unsafeTerminalText, (character) =>
+    `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/** Abort partial controls, close hyperlinks, restore visible text, and start a trusted line. */
+export function trustedTerminalText(text: string): string {
+  return `\u0018\u001b\\\u001b]8;;\u001b\\\u001b[0m\u001b[?25h\r\n${text}`;
+}
+
 export function engineDiagnostic(value: unknown): EngineDiagnostic | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const diagnostic = value as Record<string, unknown>;

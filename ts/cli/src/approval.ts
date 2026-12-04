@@ -1,7 +1,13 @@
 import type readline from "node:readline";
+import { escapeTerminalControls, trustedTerminalText } from "./render.js";
 
 /** Only explicit yes/no is a decision. EOF, interrupt and abort cancel. */
-export function askApproval(rl: readline.Interface, signal: AbortSignal, report: (text: string) => void): Promise<boolean | null> {
+export function askApproval(
+  rl: readline.Interface,
+  signal: AbortSignal,
+  report: (text: string) => void,
+  terminal = (rl as readline.Interface & { terminal?: boolean }).terminal === true,
+): Promise<boolean | null> {
   return new Promise((resolve) => {
     const finish = (decision: boolean | null): void => {
       rl.off("line", onLine); rl.off("close", onClose); rl.off("SIGINT", onClose);
@@ -17,15 +23,13 @@ export function askApproval(rl: readline.Interface, signal: AbortSignal, report:
     if (signal.aborted || (rl as readline.Interface & { closed?: boolean }).closed) return finish(null);
     rl.on("line", onLine); rl.once("close", onClose); rl.once("SIGINT", onClose);
     signal.addEventListener("abort", onClose, { once: true });
-    report("Allow this exact tool call? [yes/no] ");
+    const prompt = "Allow this exact tool call? [yes/no] ";
+    report(terminal ? trustedTerminalText(prompt) : prompt);
   });
 }
 /** Quote terminal controls, including C1 and bidi controls left raw by JSON. */
 function preview(value: unknown, limit: number): string {
-  const encoded = (JSON.stringify(value) ?? "null").replace(
-    /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
+  const encoded = escapeTerminalControls(JSON.stringify(value) ?? "null");
   return encoded.length > limit ? encoded.slice(0, limit) + "… [preview truncated]" : encoded;
 }
 
