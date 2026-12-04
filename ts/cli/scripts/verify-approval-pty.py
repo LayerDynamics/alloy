@@ -1,7 +1,8 @@
 """Check interactive and redirected approval against an isolated real alloyd on macOS.
 
-Build the CLI first (npm run build in ts/cli). Run with Python 3.11+ and
---daemon PATH --artifact PATH using a Metal-capable daemon and Qwen3-4B model.
+Build the CLI (npm run build in ts/cli) and the Metal-capable daemon
+(cargo build --locked -p alloyd in the repository root). Run with Python 3.11+
+and --artifact PATH pointing to the Qwen3-4B model directory.
 """
 
 import argparse
@@ -15,12 +16,19 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--daemon", type=pathlib.Path, required=True)
 parser.add_argument("--artifact", type=pathlib.Path, required=True)
 options = parser.parse_args()
 cli = pathlib.Path(__file__).resolve().parents[1] / "bin/alloy.js"
-scratch = tempfile.TemporaryDirectory(prefix="alloy-approval-")
+artifact = options.artifact.resolve(strict=True)
+if not artifact.is_dir():
+    parser.error("--artifact must be a model directory")
+repo = pathlib.Path(__file__).resolve().parents[3]
+scratch = tempfile.TemporaryDirectory(prefix="alloy-approval-", dir="/tmp")
 P = pathlib.Path(scratch.name)
+# Only the artifact data link comes from the command line. The executable
+# always points to the known build location in this checkout.
+(P / "alloyd").symlink_to((repo / "target/debug/alloyd").resolve(strict=True))
+(P / "model").symlink_to(artifact, target_is_directory=True)
 scope = P / "scope"
 scope.mkdir(exist_ok=True)
 (scope / "sample").mkdir(exist_ok=True)
@@ -53,19 +61,21 @@ async def main(t):
     log = open(P / "daemon.log", "w")
     daemon = subprocess.Popen(
         [
-            str(options.daemon.resolve()),
+            "./alloyd",
             "--metal",
             "--artifact",
-            str(options.artifact.resolve()),
+            "./model",
             "--db",
-            str(P / "test.sqlite"),
+            "./test.sqlite",
             "--socket",
-            real,
+            "./d",
             "--tools-config",
-            str(P / "tools.json"),
+            "./tools.json",
             "--max-output-tokens",
             "512",
         ],
+        cwd=P,
+        shell=False,
         stdout=log,
         stderr=log,
     )
@@ -208,5 +218,5 @@ async def main(t):
         daemon.wait(timeout=15)
 
 
-with tempfile.TemporaryDirectory(dir="/tmp") as t:
-    asyncio.run(main(t))
+with scratch:
+    asyncio.run(main(str(P)))
