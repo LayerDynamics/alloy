@@ -349,7 +349,7 @@ jobs:
     runs-on: [self-hosted, macOS, arm64, alloy-persistent-trusted]
     defaults:
       run:
-        shell: python3 scripts/ci/mac_locked_step.py --verify-clean-failure {0}
+        shell: /usr/bin/python3 -I -B /Library/AlloyCI/releases/98da78d31311024191fac8e02751f2bfd3a5457a/mac_locked_step.py --verify-clean-failure {0}
     timeout-minutes: 180
     env:
       # This self-hosted Mac stores pinned checkpoints on its external volume.
@@ -488,7 +488,7 @@ jobs:
     runs-on: [self-hosted, macOS, arm64, alloy-persistent-trusted]
     defaults:
       run:
-        shell: python3 scripts/ci/mac_locked_step.py --verify-clean-failure {0}
+        shell: /usr/bin/python3 -I -B /Library/AlloyCI/releases/98da78d31311024191fac8e02751f2bfd3a5457a/mac_locked_step.py --verify-clean-failure {0}
     timeout-minutes: 180
     env:
       CI_CANDIDATE: ${{ github.sha }}
@@ -590,7 +590,7 @@ jobs:
       - name: Clean this run's owned Homebrew resources
         if: ${{ always() }}
         timeout-minutes: 5
-        shell: python3 scripts/ci/mac_locked_step.py --cleanup {0}
+        shell: /usr/bin/python3 -I -B /Library/AlloyCI/releases/98da78d31311024191fac8e02751f2bfd3a5457a/mac_locked_step.py --cleanup {0}
         run: exec node scripts/homebrew/ci.mjs --cleanup-owned
 
       - name: Retain Phase 1 and Homebrew acceptance evidence

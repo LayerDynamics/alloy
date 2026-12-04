@@ -106,7 +106,7 @@ class CiPartitionTest < Minitest::Test
     policy = File.read(File.expand_path("../../docs/security/persistent-macos-runner-policy.md", __dir__))
     assert_includes policy, "**External prerequisite: open.**"
     ["ci.yaml", "approval-storage-evidence.yaml", "m3-native-observations.yaml"].each do |workflow|
-      assert_includes policy, "LayerDynamics/alloy/.github/workflows/#{workflow}@refs/heads/main"
+      assert_includes policy, "Metallurgy-io/alloy/.github/workflows/#{workflow}@refs/heads/main"
     end
     assert_includes policy, "GitHub plan and runner-group UI must accept"
     assert_includes policy, "| Administrative restriction |"
@@ -197,7 +197,7 @@ class CiPartitionTest < Minitest::Test
         "GITHUB_RUN_ATTEMPT" => "2",
         "CI_CANDIDATE" => "a" * 40,
         "GITHUB_SERVER_URL" => "https://github.com",
-        "GITHUB_REPOSITORY" => "LayerDynamics/alloy"
+        "GITHUB_REPOSITORY" => "Metallurgy-io/alloy"
       }
       _out, err, status = Open3.capture3(environment, "bash", "-c", core_steps.fetch(initialized).fetch("run"))
       assert status.success?, err
@@ -214,7 +214,7 @@ class CiPartitionTest < Minitest::Test
     end
     assert_includes integration, "npm ci"
     %w[mac_core mac_integration].each do |shard|
-      assert_equal "python3 scripts/ci/mac_locked_step.py --verify-clean-failure {0}", @jobs.fetch(shard).dig("defaults", "run", "shell")
+      assert_equal "/usr/bin/python3 -I -B /Library/AlloyCI/releases/98da78d31311024191fac8e02751f2bfd3a5457a/mac_locked_step.py --verify-clean-failure {0}", @jobs.fetch(shard).dig("defaults", "run", "shell")
     end
     @jobs.fetch("mac_core").fetch("steps").select { |step| step["name"]&.match?(/^W[45] /) }.each do |step|
       assert_equal "${{ !cancelled() && steps.clean_source.outcome == 'success' }}", step.fetch("if")
@@ -227,9 +227,9 @@ class CiPartitionTest < Minitest::Test
     assert_equal "persistent-macos", observations_job.fetch("environment")
     assert_equal ["self-hosted", "macOS", "arm64", "alloy-persistent-trusted"], observations_job.fetch("runs-on")
     native = observations_job.fetch("steps").find { |step| step["name"] == "Run native numerical and behavioral fixtures" }
-    assert_equal "python3 scripts/ci/mac_locked_step.py --verify-clean-failure {0}", native.fetch("shell")
+    assert_equal "/usr/bin/python3 -I -B /Library/AlloyCI/releases/98da78d31311024191fac8e02751f2bfd3a5457a/mac_locked_step.py --verify-clean-failure {0}", native.fetch("shell")
     cleanup = @jobs.fetch("mac_integration").fetch("steps").find { |step| step["name"] == "Clean this run's owned Homebrew resources" }
-    assert_equal "python3 scripts/ci/mac_locked_step.py --cleanup {0}", cleanup.fetch("shell")
+    assert_equal "/usr/bin/python3 -I -B /Library/AlloyCI/releases/98da78d31311024191fac8e02751f2bfd3a5457a/mac_locked_step.py --cleanup {0}", cleanup.fetch("shell")
     assert_equal "exec node scripts/homebrew/ci.mjs --cleanup-owned", cleanup.fetch("run")
     @jobs.fetch("mac_core").fetch("steps").select { |step| step.dig("with", "name") }.each do |upload|
       assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
