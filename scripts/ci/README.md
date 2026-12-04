@@ -1,5 +1,9 @@
 # Native model validation
 
+Persistent workflows require the external runner-group and environment controls
+in the [persistent macOS runner access policy](../../docs/security/persistent-macos-runner-policy.md).
+Do not register or label a persistent host until that prerequisite is verified.
+
 ## What runs
 
 The native validation matrix checks 14 pinned model profiles on one Mac. Each profile runs through numerical tests, behavioral tests and qualification before the next profile starts. The GitHub workflow acquires the Mac lease around the entire matrix. For a direct matrix, numerical, or behavioral run, acquire the same lease with the wrapper. [Native observations workflow](../../.github/workflows/m3-native-observations.yaml) · [m3_native_matrix.py:run](./m3_native_matrix.py)
@@ -73,6 +77,6 @@ Use a clean checkout of the native build's candidate and a trusted local behavio
 
     python3 -B scripts/ci/m3_reserved_window.py --claim /absolute/path/claim.json --output /absolute/new/attempt
 
-The version 1 JSON claim records `candidate`, `profile`, `package`, `target`, the ordered `fixtures` array, and `behavior_receipt` with its `behavior_receipt_sha256`. On PR arrival, create `STOP` in the attempt directory. The running fixture finishes and later fixtures are recorded as unstarted. Follow `events.jsonl` for fixture progress. Capture the arrival and stop times separately. A successful launcher binds the terminal receipt digest in `finished.json`. The scheduling result grants no qualification credit.
+The version 1 JSON claim records `candidate`, `profile`, `package`, `target`, the ordered `fixtures` array, and `behavior_receipt` with its `behavior_receipt_sha256`. On arrival of a trusted `main` Mac job, create `STOP` in the attempt directory. The running fixture finishes and later fixtures are recorded as unstarted. Follow `events.jsonl` for fixture progress. Capture the arrival and stop times separately. A successful launcher binds the terminal receipt digest in `finished.json`. The scheduling result grants no qualification credit.
 
-Each instrumented Mac step logs `alloy-ci-lease` with its request and acquisition wall times in nanoseconds, monotonic wait duration, and whether another owner held the lock. Use the first contended PR step to measure lease wait. Workflow queue time and total time to the final required result have different endpoints.
+Each instrumented Mac step logs `alloy-ci-lease` with its request and acquisition wall times in nanoseconds, monotonic wait duration, and whether another owner held the lock. Use the first contended trusted-branch step to measure lease wait. Workflow queue time and total time to the final required result have different endpoints.

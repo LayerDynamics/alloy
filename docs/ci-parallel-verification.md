@@ -1,8 +1,9 @@
 # CI and the local runner
 
 Alloy validates the CLI, Linux build, native Mac runtime and installed package
-in GitHub Actions. Linux work runs in parallel. Mac work uses a self-hosted
-Apple Silicon runner and queues when that runner is busy.
+in GitHub Actions. Linux work runs in parallel. Pull requests use a fresh
+GitHub-hosted Apple-Silicon Mac; trusted `main` work that needs pinned models or
+installed-package state uses the persistent Mac and queues when it is busy.
 
 ## Required checks
 
@@ -13,21 +14,29 @@ Apple Silicon runner and queues when that runner is busy.
 | Linux engine/native | Tool registry, MLX, inference infrastructure and model engine |
 | Linux core/acceptance | Harness, daemon, linting and builtin/plugin acceptance |
 | `linux-arm64` | Requires all four Linux jobs to pass |
+| `mac-pr-native-isolated` | Exact PR head, CLI and complete native workspace on an isolated hosted Apple-Silicon Mac |
 | `mac-core` | Approval/storage, native workspace and builtin/plugin acceptance |
 | `mac-installed-and-real-model` | Homebrew installation and real-model regressions |
-| `mac-metal` | Requires both native Mac CI jobs to pass |
-| `approval-storage-macos-arm64` | Requires `mac-core` and its approval/storage evidence upload to pass |
+| `mac-metal` | Requires isolated PR-native success or both trusted-main persistent jobs |
+| `approval-storage-macos-arm64` | Requires isolated PR-native success or trusted-main approval/storage evidence |
 | `approval-storage-macos-standalone` | Separate native approval/storage collection |
 
-The standalone collector runs on same-repository PRs, manual dispatches and
-its configured push trigger. Fork PRs do not run code on the persistent Mac
-runner. A failed, cancelled or skipped prerequisite cannot satisfy an
-aggregate check.
+The hosted Mac job runs the exact head of every pull request without persistent
+credentials, host mounts or cross-run writable caches. Its aggregate checks
+require the native job to succeed and each persistent prerequisite to be
+skipped. The persistent Mac shards run only for pushes to `main` and manual
+dispatches from `main`; their trusted-main aggregates require every shard to
+pass. Unsupported dispatch refs fail the aggregates.
 
-Mac jobs check out the exact PR head, or the selected push/dispatch SHA, with
-full history and recursive submodules. Linux PR jobs may check out GitHub's
-synthetic merge commit. Evidence records the checkout SHA, PR head SHA and
-tree SHA so reviewers can identify which source was tested.
+Mac jobs check out either the exact PR head on the isolated runner or the
+reviewed `main` push/dispatch SHA on the persistent runner, with full history
+and recursive submodules. Linux PR jobs may check out GitHub's synthetic merge
+commit. Evidence records the checkout and candidate identities so reviewers
+can identify which source was tested.
+
+The persistent runner must be placed in the administratively restricted group
+and environment described in the [persistent macOS runner access policy](security/persistent-macos-runner-policy.md).
+That external setup is a prerequisite, not something workflow YAML can prove.
 
 ## Runner location and service commands
 
@@ -53,9 +62,18 @@ service. Keep runner installations inside this repository.
 
 ## Mac scheduling and prerequisites
 
-All three native jobs use the `[self-hosted, macOS, arm64]` labels. A runner
-must have the pinned Rust and Node toolchains, Xcode/Metal, Homebrew and the
-configured local model artifacts, including the large-model memory fixtures.
+Persistent native jobs use the
+`[self-hosted, macOS, arm64, alloy-persistent-trusted]` labels and the
+`persistent-macos` environment. A runner must have the pinned Rust and Node
+toolchains, Xcode/Metal, Homebrew and configured local model artifacts,
+including the large-model memory fixtures. The organization runner group must
+restrict access to the three protected-main workflow references before the
+custom label is added to a live runner.
+
+The PR-native job uses `macos-15`, asserts `arm64`, and intentionally has no
+model volume or shared cache. It runs the CLI and complete source-level native
+suites. Hardware/model-profile observations, real 4B/14B execution, M9 memory
+acceptance and installed Homebrew checks remain required on trusted `main`.
 
 One runner executes the jobs serially. Running native jobs concurrently
 requires separate physical Macs with isolated workspaces, model-memory
@@ -124,6 +142,11 @@ required artifacts fail the upload.
 
 ## Build caches and evidence
 
+The hosted PR job starts on a fresh VM and configures neither `actions/cache`
+nor setup-node caching. It stores only per-run identity and command logs in an
+uploaded artifact; missing evidence fails the job. Its source checkout and
+local build products are discarded with the VM.
+
 Mac source cleanup retains only the root `target/` Cargo cache. It resets
 tracked files to the selected candidate and removes other ignored or untracked
 source paths. Previous builtin, plugin and Phase 1 evidence under `target/`
@@ -151,7 +174,7 @@ lease waits when diagnosing contention. Cold caches, network outages and
 runner capacity can all change the result; request timeouts are not a total
 workflow deadline.
 
-The standalone Mac PR collector adds a third native job to the queue. Earlier
-measurements taken with two native jobs do not establish the duration of this
-schedule. For model-validation and reserved-window timing tools, see the
-[native validation guide](../scripts/ci/README.md).
+The isolated PR-native job does not consume the persistent Mac queue. Earlier
+measurements of persistent native jobs do not establish hosted-runner duration.
+For model-validation and reserved-window timing tools, see the [native
+validation guide](../scripts/ci/README.md).

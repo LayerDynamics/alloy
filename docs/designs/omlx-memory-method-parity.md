@@ -182,12 +182,13 @@ Required evidence at the candidate commit:
    constrained unified-memory budget, including eligible idle eviction and no
    double admission.
 
-The Mac job automatically runs the FFI, Qwen3, and engine suites containing these
-checks on every repository branch/tag push and same-repository pull request.
-Fork pull requests run the hosted Linux checks without using the persistent Mac
-runner. Record the Mac result for the candidate commit separately from Linux results;
-a skipped Mac job is not unified CPU/GPU validation. This does not require a new
-tensor-placement policy or changes to the residency ownership model.
+The isolated hosted Mac job runs the FFI, Qwen3, and engine suites for every
+pull-request head without using the persistent runner. Hardware/model-dependent
+unified CPU/GPU and two-large-model acceptance remains on the persistent Mac
+after pushes to `main` and manual dispatches from `main`. Record both the hosted
+native result and trusted-main real-model result separately from Linux results;
+a skipped Mac job is not unified CPU/GPU validation. This does not require a
+new tensor-placement policy or changes to the residency ownership model.
 
 ## Tiered KV (M10)
 
