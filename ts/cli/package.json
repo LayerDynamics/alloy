@@ -16,7 +16,7 @@
     "start": "npm run build && node bin/alloy.js"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typescript": "7.0.2"
   }
 }
