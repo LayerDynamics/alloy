@@ -25,16 +25,16 @@ GitHub, outside the repository checkout:
    checks, disallow force pushes and deletion, and do not permit an actor that
    can dispatch Actions to bypass the protection rule.
 2. In **Organization settings → Actions → Runner groups**, create
-   `alloy-persistent-macos`. Give it access only to the `LayerDynamics/alloy`
+   `alloy-persistent-macos`. Give it access only to the `Metallurgy-io/alloy`
    repository. Because this repository is public, enable public-repository
    access only for this selected repository; do not grant all-repository
    access.
 3. Restrict the group to selected workflows and enter these exact branch-pinned
    references:
 
-   - `LayerDynamics/alloy/.github/workflows/ci.yaml@refs/heads/main`
-   - `LayerDynamics/alloy/.github/workflows/approval-storage-evidence.yaml@refs/heads/main`
-   - `LayerDynamics/alloy/.github/workflows/m3-native-observations.yaml@refs/heads/main`
+   - `Metallurgy-io/alloy/.github/workflows/ci.yaml@refs/heads/main`
+   - `Metallurgy-io/alloy/.github/workflows/approval-storage-evidence.yaml@refs/heads/main`
+   - `Metallurgy-io/alloy/.github/workflows/m3-native-observations.yaml@refs/heads/main`
 
    The GitHub plan and runner-group UI must accept the `@refs/heads/main`
    qualifier. A path-only allowlist is insufficient because it would admit a
@@ -66,12 +66,12 @@ attach it to the remediation record. Replace `GROUP_ID` with the ID returned by
 the first request:
 
 ```sh
-gh api /orgs/LayerDynamics/actions/runner-groups
-gh api /orgs/LayerDynamics/actions/runner-groups/GROUP_ID/repositories
-gh api /orgs/LayerDynamics/actions/runner-groups/GROUP_ID/selected-workflows
-gh api /orgs/LayerDynamics/actions/runner-groups/GROUP_ID/runners
-gh api /repos/LayerDynamics/alloy/environments/persistent-macos
-gh api /repos/LayerDynamics/alloy/branches/main/protection
+gh api /orgs/Metallurgy-io/actions/runner-groups
+gh api /orgs/Metallurgy-io/actions/runner-groups/GROUP_ID/repositories
+gh api /orgs/Metallurgy-io/actions/runner-groups/GROUP_ID/selected-workflows
+gh api /orgs/Metallurgy-io/actions/runner-groups/GROUP_ID/runners
+gh api /repos/Metallurgy-io/alloy/environments/persistent-macos
+gh api /repos/Metallurgy-io/alloy/branches/main/protection
 ```
 
 The record must show the selected repository, all three branch-pinned workflow
@@ -121,3 +121,14 @@ Repository source and invariant tests are the proposed configuration and
 static checks. They do not establish GitHub plan support, applied organization
 settings, runner reimaging, or observed execution. Those facts require the
 administrative and run records above.
+
+
+## Pinned host supervision
+
+Persistent job shells use system Python in isolated mode and release /Library/AlloyCI/releases/98da78d31311024191fac8e02751f2bfd3a5457a/. Lease and process-inspection sources come from that reviewed commit. The entry point checks SHA-256 hashes before loading them.
+
+Root-owned release files and parent directories must prevent replacement by the runner account. Administrator installation is pending. Keep the runner stopped until ownership, permissions, manifest verification and a controlled main-workflow admission check pass.
+
+Runner runtime is now /Users/ryanoboyle/.codex/ci/alloy-runner. The external launch configuration starts the pinned bootstrap. Checkout service-management scripts must not manage the migrated service.
+
+Admission evidence does not establish host recovery. Reimage the previously exposed macOS host and rotate or revoke credentials accessible to its runner account before closing the finding.
