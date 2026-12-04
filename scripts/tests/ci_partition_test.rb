@@ -51,8 +51,70 @@ class CiPartitionTest < Minitest::Test
     end
   end
 
+  def test_pull_requests_keep_hosted_checks_without_persistent_runners
+    source = File.read(File.expand_path("../../.github/workflows/ci.yaml", __dir__))
+    assert_match(/^  pull_request:\s*$/, source)
+    %w[cli linux_foundation linux_repro linux_engine linux_core].each do |job_name|
+      job = @jobs.fetch(job_name)
+      refute job.key?("if"), "#{job_name} unexpectedly excludes pull requests"
+      refute_includes Array(job.fetch("runs-on")), "self-hosted"
+    end
+    %w[linux mac approval_storage_mac].each do |job_name|
+      assert_equal "ubuntu-24.04", @jobs.fetch(job_name).fetch("runs-on")
+    end
+
+    native = @jobs.fetch("mac_pr_native")
+    assert_equal "github.event_name == 'pull_request'", native.fetch("if")
+    assert_equal "macos-15", native.fetch("runs-on")
+    assert_equal "${{ github.event.pull_request.head.sha }}", native.fetch("env").fetch("CI_CANDIDATE")
+    refute native.key?("environment")
+    checkout = native.fetch("steps").find { |step| step["uses"] == "actions/checkout@v5" }.fetch("with")
+    assert_equal "${{ github.event.pull_request.head.repo.full_name }}", checkout.fetch("repository")
+    assert_equal "${{ env.CI_CANDIDATE }}", checkout.fetch("ref")
+    assert_equal false, checkout.fetch("persist-credentials")
+    node = native.fetch("steps").find { |step| step["uses"] == "actions/setup-node@v5" }
+    refute node.fetch("with").key?("cache")
+    refute native.fetch("steps").any? { |step| step["uses"]&.start_with?("actions/cache@") }
+    refute_includes native.to_s, "/Volumes/"
+    refute_includes native.to_s, "mac_locked_step.py"
+
+    native_commands = commands("mac_pr_native")
+    ['test "$(uname -m)" = arm64', 'test "$(git rev-parse HEAD)" = "$CI_CANDIDATE"',
+     "python3 scripts/approval_storage_evidence.py", "--native-parallel-packages",
+     "bash scripts/builtin_acceptance.sh", "bash scripts/plugin_acceptance.sh",
+     "npm ci", "npm test"].each { |gate| assert_includes native_commands, gate }
+    collector = native.fetch("steps").find { |step| step["id"] == "pr_native_collector" }
+    assert_includes collector.fetch("run"), '--github-verdict-output "$GITHUB_OUTPUT"'
+    verdict = native.fetch("steps").fetch(native.fetch("steps").index(collector) + 1)
+    assert_equal "steps.pr_native_collector.outputs.tests_passed != 'true'", verdict.fetch("if")
+    assert_equal "exit 1", verdict.fetch("run")
+    upload = native.fetch("steps").find { |step| step["uses"] == "actions/upload-artifact@v6" }
+    assert_equal "${{ always() }}", upload.fetch("if")
+    assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
+  end
+
+  def test_persistent_jobs_require_the_administrative_boundary
+    approval = YAML.load_file(File.expand_path("../../.github/workflows/approval-storage-evidence.yaml", __dir__))
+    observations = YAML.load_file(File.expand_path("../../.github/workflows/m3-native-observations.yaml", __dir__))
+    jobs = [@jobs.fetch("mac_core"), @jobs.fetch("mac_integration"),
+            approval.fetch("jobs").fetch("mac"), observations.fetch("jobs").fetch("observations")]
+    jobs.each do |job|
+      assert_equal "persistent-macos", job.fetch("environment")
+      assert_equal ["self-hosted", "macOS", "arm64", "alloy-persistent-trusted"], job.fetch("runs-on")
+    end
+
+    policy = File.read(File.expand_path("../../docs/security/persistent-macos-runner-policy.md", __dir__))
+    assert_includes policy, "**External prerequisite: open.**"
+    ["ci.yaml", "approval-storage-evidence.yaml", "m3-native-observations.yaml"].each do |workflow|
+      assert_includes policy, "LayerDynamics/alloy/.github/workflows/#{workflow}@refs/heads/main"
+    end
+    assert_includes policy, "GitHub plan and runner-group UI must accept"
+    assert_includes policy, "| Administrative restriction |"
+    assert_includes policy, "| Pending |"
+  end
+
   def test_mac_shards_keep_required_checks_and_aggregate_fails_closed
-    assert_equal %w[mac_core mac_integration], @jobs.fetch("mac").fetch("needs")
+    assert_equal %w[mac_pr_native mac_core mac_integration], @jobs.fetch("mac").fetch("needs")
     assert_equal "mac-metal", @jobs.fetch("mac").fetch("name")
     core = commands("mac_core")
     ["python3 scripts/approval_storage_evidence.py", '--repo "$PWD" --expected-commit "$CI_CANDIDATE" --output "$evidence/results"',
@@ -76,10 +138,15 @@ class CiPartitionTest < Minitest::Test
       'approval_storage_boundary_five_frozen_builtin_defaults_preserve_prompt_resolution',
       'freeze_manifest_matches_normative_record', 'frozen_vectors_are_reproduced_by_rust',
     ].each { |gate| assert_includes approval, gate }
-    mac_candidate = "${{ github.event.pull_request.head.sha || github.sha }}"
+    trusted_mac_condition = "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
+    mac_candidate = "${{ github.sha }}"
     %w[mac_core mac_integration].each do |shard|
       job = @jobs.fetch(shard)
+      assert_equal trusted_mac_condition, job.fetch("if")
+      assert_equal "persistent-macos", job.fetch("environment")
+      assert_equal ["self-hosted", "macOS", "arm64", "alloy-persistent-trusted"], job.fetch("runs-on")
       assert_equal mac_candidate, job.fetch("env").fetch("CI_CANDIDATE")
+      refute_includes job.to_s, "github.event.pull_request"
       checkout = job.fetch("steps").find { |step| step["uses"] == "actions/checkout@v5" }.fetch("with")
       assert_equal mac_candidate, checkout.fetch("ref")
       assert_equal 0, checkout.fetch("fetch-depth")
@@ -104,10 +171,15 @@ class CiPartitionTest < Minitest::Test
       assert_equal "exit 1", verdict.fetch("run")
     end
     assert_equal "approval-storage-macos-standalone", old_jobs.fetch("mac").fetch("name")
-    assert_equal @jobs.fetch("mac_core").fetch("if"), old_jobs.fetch("mac").fetch("if")
-    assert_equal ["self-hosted", "macOS", "arm64"], old_jobs.fetch("mac").fetch("runs-on")
+    assert_equal trusted_mac_condition, old_jobs.fetch("mac").fetch("if")
+    assert_equal "persistent-macos", old_jobs.fetch("mac").fetch("environment")
+    assert_equal ["self-hosted", "macOS", "arm64", "alloy-persistent-trusted"], old_jobs.fetch("mac").fetch("runs-on")
+    assert_equal mac_candidate, old_jobs.fetch("mac").fetch("env").fetch("APPROVAL_STORAGE_CANDIDATE")
+    refute_includes old_jobs.fetch("mac").to_s, "github.event.pull_request"
+    old_checkout = old_jobs.fetch("mac").fetch("steps").find { |step| step["uses"] == "actions/checkout@v5" }.fetch("with")
+    assert_equal mac_candidate, old_checkout.fetch("ref")
     assert_equal 1, (@jobs.values + old_jobs.values).count { |job| job["name"] == "approval-storage-macos-arm64" }
-    assert_equal ["mac_core"], @jobs.fetch("approval_storage_mac").fetch("needs")
+    assert_equal %w[mac_pr_native mac_core], @jobs.fetch("approval_storage_mac").fetch("needs")
     assert_equal "${{ always() }}", @jobs.fetch("approval_storage_mac").fetch("if")
     approval_upload = @jobs.fetch("mac_core").fetch("steps").find { |step| step.dig("with", "name")&.start_with?("approval-storage-macos-") }
     assert_equal "${{ always() }}", approval_upload.fetch("if")
@@ -150,7 +222,11 @@ class CiPartitionTest < Minitest::Test
     standalone = old_jobs.fetch("mac").fetch("steps").find { |step| step["id"] == "approval_collector" }
     assert_includes standalone.fetch("run"), "mac_locked_step.py --verify-clean-failure -- bash"
     observations = YAML.load_file(File.expand_path("../../.github/workflows/m3-native-observations.yaml", __dir__))
-    native = observations.fetch("jobs").fetch("observations").fetch("steps").find { |step| step["name"] == "Run native numerical and behavioral fixtures" }
+    observations_job = observations.fetch("jobs").fetch("observations")
+    assert_equal "github.ref == 'refs/heads/main'", observations_job.fetch("if")
+    assert_equal "persistent-macos", observations_job.fetch("environment")
+    assert_equal ["self-hosted", "macOS", "arm64", "alloy-persistent-trusted"], observations_job.fetch("runs-on")
+    native = observations_job.fetch("steps").find { |step| step["name"] == "Run native numerical and behavioral fixtures" }
     assert_equal "python3 scripts/ci/mac_locked_step.py --verify-clean-failure {0}", native.fetch("shell")
     cleanup = @jobs.fetch("mac_integration").fetch("steps").find { |step| step["name"] == "Clean this run's owned Homebrew resources" }
     assert_equal "python3 scripts/ci/mac_locked_step.py --cleanup {0}", cleanup.fetch("shell")
@@ -158,7 +234,7 @@ class CiPartitionTest < Minitest::Test
     @jobs.fetch("mac_core").fetch("steps").select { |step| step.dig("with", "name") }.each do |upload|
       assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
     end
-    %w[linux mac approval_storage_mac].each do |aggregate|
+    %w[linux].each do |aggregate|
       job = @jobs.fetch(aggregate)
       assert_includes job.fetch("if"), "always()"
       job.fetch("needs").each { |needed| assert_includes job.fetch("steps").first.fetch("env").values.join(" "), "needs.#{needed}.result" }
@@ -171,6 +247,42 @@ class CiPartitionTest < Minitest::Test
       end
       _, status = Open3.capture2e(env_names.to_h { |name| [name, "success"] }, "bash", "-c", commands(aggregate))
       assert status.success?, "#{aggregate} rejected all successful shards"
+    end
+    {
+      "mac" => {
+        "needs" => {"PR_NATIVE" => "mac_pr_native", "CORE" => "mac_core", "INTEGRATION" => "mac_integration"},
+        "trusted" => {"PR_NATIVE" => "skipped", "CORE" => "success", "INTEGRATION" => "success"},
+        "pull_request" => {"PR_NATIVE" => "success", "CORE" => "skipped", "INTEGRATION" => "skipped"},
+      },
+      "approval_storage_mac" => {
+        "needs" => {"PR_NATIVE" => "mac_pr_native", "CORE" => "mac_core"},
+        "trusted" => {"PR_NATIVE" => "skipped", "CORE" => "success"},
+        "pull_request" => {"PR_NATIVE" => "success", "CORE" => "skipped"},
+      },
+    }.each do |aggregate, expected|
+      job = @jobs.fetch(aggregate)
+      assert_equal "${{ always() }}", job.fetch("if")
+      trusted, pull_request, unsupported = job.fetch("steps")
+      assert_equal trusted_mac_condition, trusted.fetch("if")
+      assert_equal "github.event_name == 'pull_request'", pull_request.fetch("if")
+      assert_equal "github.event_name != 'pull_request' && github.ref != 'refs/heads/main'", unsupported.fetch("if")
+      assert_equal "exit 1", unsupported.fetch("run")
+      assert_equal expected.fetch("needs").keys, trusted.fetch("env").keys
+      assert_equal trusted.fetch("env"), pull_request.fetch("env")
+      expected.fetch("needs").each do |name, need|
+        assert_includes trusted.fetch("env").fetch(name), "needs.#{need}.result"
+      end
+      {trusted => expected.fetch("trusted"), pull_request => expected.fetch("pull_request")}.each do |step, accepted|
+        _, status = Open3.capture2e(accepted, "bash", "-c", step.fetch("run"))
+        assert status.success?, "#{aggregate} rejected #{accepted.inspect}"
+        accepted.each do |changed, required|
+          (%w[success failure cancelled skipped] - [required]).each do |result|
+            rejected = accepted.merge(changed => result)
+            _, status = Open3.capture2e(rejected, "bash", "-c", step.fetch("run"))
+            refute status.success?, "#{aggregate} accepted #{rejected.inspect}"
+          end
+        end
+      end
     end
   end
   def test_mac_checkout_removes_stale_source_but_preserves_only_root_cargo_cache

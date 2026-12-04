@@ -86,16 +86,17 @@ jobs:
           retention-days: 30
 
   mac:
-    # Run the standalone Mac collector for same-repository PRs as well.
-    # Preserve the self-hosted runner restriction for fork PRs.
+    # The standalone persistent Mac collector only runs reviewed main revisions.
+    # Pull requests and feature-branch pushes retain the hosted Linux collector.
     name: approval-storage-macos-standalone
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS, arm64]
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main'
+    environment: persistent-macos
+    runs-on: [self-hosted, macOS, arm64, alloy-persistent-trusted]
     timeout-minutes: 180
     env:
-      APPROVAL_STORAGE_CANDIDATE: ${{ github.event.pull_request.head.sha || github.sha }}
+      APPROVAL_STORAGE_CANDIDATE: ${{ github.sha }}
     steps:
       - name: Initialize evidence path on runner
         shell: bash
@@ -107,7 +108,7 @@ jobs:
       - name: Checkout exact candidate with history
         uses: actions/checkout@v5
         with:
-          ref: ${{ env.APPROVAL_STORAGE_CANDIDATE }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false

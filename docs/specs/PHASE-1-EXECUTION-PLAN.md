@@ -137,7 +137,7 @@ crates/engine/examples/m9_large_model_acceptance.rs
 package.json / bin/alloy.js
 docs/specs/PHASE-1-EXECUTION-PLAN.md this document
 docs/events/telemetry-v1.json initial event schema
-.github/workflows/ci.yaml Linux + Mac lanes run automatically on every repository branch/tag push and same-repository PR, including `harness-core` and `alloyd` (`--all-targets` / `--doc`). Fork PRs use hosted Linux checks only. The Mac lane also runs real-model tests 13–14 and the M9 large-model driver, with evidence uploaded on success or failure. Missing artifacts fail acceptance. Actual results are indexed in `docs/acceptance/phase-1-exit-review.md`.
+.github/workflows/ci.yaml runs hosted Linux and isolated hosted Apple-Silicon lanes for pull requests and reviewed `main` revisions, including `harness-core` and `alloyd` (`--all-targets` / `--doc`). Pull requests run the complete source-level native suites on a fresh Mac without persistent credentials, mounts or writable cross-run caches. The administratively restricted persistent Mac lane runs after pushes to `main` or manual dispatches from `main`; it also runs real-model tests 13–14 and the M9 large-model driver, with evidence uploaded on success or failure. Missing artifacts fail acceptance. Actual results are indexed in `docs/acceptance/phase-1-exit-review.md`.
 
 ## Named tests
 
