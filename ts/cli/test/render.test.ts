@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatRequestFailed, formatRpcError, textFromEvent } from "../src/render.js";
+import { escapeTerminalControls, formatRequestFailed, formatRpcError, textFromEvent, trustedTerminalText } from "../src/render.js";
 
 test("textFromEvent reads text_delta body.text", () => {
   assert.equal(
@@ -10,6 +10,20 @@ test("textFromEvent reads text_delta body.text", () => {
     }),
     "Hi",
   );
+});
+
+test("terminal rendering escapes control and bidi state while preserving ordinary text and newlines", () => {
+  const unsafe = "plain\n\t\r\b\u001b[8m\u001b]8;;https://example.invalid\u0007link\u001b]52;c;YQ==\u009c\u009b2J\u061c\u200e\u202e\u2066text";
+  assert.equal(
+    escapeTerminalControls(unsafe),
+    "plain\n\\u0009\\u000d\\u0008\\u001b[8m\\u001b]8;;https://example.invalid\\u0007link\\u001b]52;c;YQ==\\u009c\\u009b2J\\u061c\\u200e\\u202e\\u2066text",
+  );
+});
+
+test("trusted terminal rendering cancels partial state before opening a fresh visible line", () => {
+  const rendered = trustedTerminalText("approval_requested: exact invocation");
+  assert.ok(rendered.startsWith("\u0018\u001b\\\u001b]8;;\u001b\\\u001b[0m\u001b[?25h\r\n"));
+  assert.ok(rendered.endsWith("approval_requested: exact invocation"));
 });
 
 test("engine guidance distinguishes active work, protected ownership and each memory constraint", () => {

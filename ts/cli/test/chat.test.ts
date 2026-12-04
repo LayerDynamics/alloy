@@ -13,6 +13,11 @@ function capture() {
   let text = "";
   return { stream: new Writable({ write(chunk, _encoding, callback) { text += chunk.toString(); callback(); } }), text: () => text };
 }
+function terminalCapture() {
+  const captured = capture();
+  (captured.stream as Writable & { isTTY: boolean }).isTTY = true;
+  return captured;
+}
 class PendingTurn {
   onEvent!: (event: SessionEvent) => void;
   resolve!: (value: unknown) => void;
@@ -63,6 +68,42 @@ test("runtime warnings remain visible on stderr while successful streamed text i
   assert.equal(output.text(), "Hello world\n");
   assert.match(errors.text(), /runtime_warning.*fixture_warning.*warning details/);
   assert.doesNotMatch(output.text(), /runtime_warning|Waiting|session/);
+});
+
+test("terminal output neutralizes split model controls before rendering a trusted approval", async () => {
+  const output = terminalCapture(), errors = terminalCapture();
+  let emit!: (event: SessionEvent) => void;
+  let finish!: (value: unknown) => void;
+  const done = new Promise<unknown>((resolve) => { finish = resolve; });
+  const raw = "answer\u001b[8mhidden\rforged\b\u009b2J\u202e";
+  const pending = sendChatTurn({ callStreaming: async (_method, _params, onEvent) => { emit = onEvent; return done; } }, SESSION, "hello", {
+    output: output.stream,
+    errorOutput: errors.stream,
+    approval: async () => false,
+    control: { call: async () => { finish(final(raw)); return { ok: true }; } },
+  });
+  emit({ session_id: SESSION, event: "text_delta", body: { text: "answer\u001b" } });
+  emit({ session_id: SESSION, event: "text_delta", body: { text: "[8mhidden\rforged\b\u009b2J\u202e" } });
+  emit({ session_id: SESSION, event: "approval_requested", body: {
+    call_id: "exact-call", tool_id: "shell.run", effect: "destructive", arguments: { executable: "/bin/echo", args: ["literal"] },
+  } });
+  assert.equal(await pending, 0);
+  assert.equal(output.text(), "answer\\u001b[8mhidden\\u000dforged\\u0008\\u009b2J\\u202e\n");
+  assert.doesNotMatch(output.text(), /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
+  assert.ok(errors.text().startsWith("\u0018\u001b\\\u001b]8;;\u001b\\\u001b[0m\u001b[?25h\r\napproval_requested: tool_id=\"shell.run\" call_id=\"exact-call\""));
+});
+
+test("final-only terminal output is escaped while non-terminal output remains lossless", async () => {
+  const raw = "literal\u001b[31m\r\u009b2J\u202etext";
+  for (const terminal of [true, false]) {
+    const output = terminal ? terminalCapture() : capture();
+    const errors = capture();
+    const client = { callStreaming: async () => final(raw) };
+    assert.equal(await sendChatTurn(client, SESSION, "hello", { output: output.stream, errorOutput: errors.stream }), 0);
+    assert.equal(output.text(), terminal
+      ? "literal\\u001b[31m\\u000d\\u009b2J\\u202etext\n"
+      : `${raw}\n`);
+  }
 });
 
 test("unrelated session text, warning and failure cannot affect the selected turn or its waiting notice", async (t) => {
@@ -194,6 +235,53 @@ test("one-shot chat keeps stdout exclusively model text and closes its connectio
   assert.equal(output.text(), "Actual answer\n");
   assert.match(errors.text(), /session sess-test profile=/);
   assert.equal(closed, 1);
+});
+
+test("built-in approval cancels without reading yes when its trusted display is redirected", async (t) => {
+  const input = new PassThrough() as PassThrough & { isTTY: boolean; setRawMode(value: boolean): PassThrough };
+  input.isTTY = true;
+  input.setRawMode = () => input;
+  t.after(() => input.destroy());
+  const output = terminalCapture(), errors = capture();
+  let emit!: (event: SessionEvent) => void;
+  let finish!: (value: unknown) => void;
+  const done = new Promise<unknown>((resolve) => { finish = resolve; });
+  const controlCalls: string[] = [];
+  let connection = 0;
+  const main: ChatRpcClient = {
+    call: async () => ({ session_id: SESSION }),
+    callStreaming: async (_method, _params, onEvent) => {
+      emit = onEvent;
+      emit({ session_id: SESSION, event: "approval_requested", body: {
+        call_id: "redirected-call", tool_id: "shell.run", effect: "destructive",
+      } });
+      input.write("yes\n");
+      return done;
+    },
+    close: () => {},
+  };
+  const control: ChatRpcClient = {
+    call: async (method) => {
+      controlCalls.push(method);
+      if (method === "session.pause") {
+        emit({ session_id: SESSION, event: "request_failed", body: { message: "cancelled" } });
+        finish({});
+      }
+      return { ok: true };
+    },
+    callStreaming: async () => { throw new Error("control connection cannot stream"); },
+    close: () => {},
+  };
+  const code = await runChat(defaultSettings(), parseArgv(["node", "alloy", "-m", "tool"]), {
+    connect: async () => connection++ === 0 ? main : control,
+    input,
+    output: output.stream,
+    errorOutput: errors.stream,
+  });
+  assert.equal(code, 3);
+  assert.deepEqual(controlCalls, ["session.pause"]);
+  assert.doesNotMatch(errors.text(), /Allow this exact tool call|\[yes\/no\]/);
+  assert.match(errors.text(), /approval_requested.*redirected-call/);
 });
 
 test("interactive requests remain serialized and an engine error closes readline and restores raw mode", async (t) => {
