@@ -704,6 +704,7 @@ dependencies = [
  "engine",
  "getrandom 0.3.4",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

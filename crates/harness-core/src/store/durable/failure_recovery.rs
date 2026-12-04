@@ -648,7 +648,8 @@ fn recovery_statement_and_commit_failures_preserve_prior_epoch_and_history() {
 fn migration_commit_failure_rolls_back_ddl_version_and_raw_history() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("v1.db");
-    let _owner = owned_file(&db).unwrap();
+    let storage = SecureStorePath::prepare(&db, None).unwrap();
+    let _owner = owned_file(&storage).unwrap();
     let mut connection = Connection::open(&db).unwrap();
     connection
         .pragma_update(None, "foreign_keys", "ON")
