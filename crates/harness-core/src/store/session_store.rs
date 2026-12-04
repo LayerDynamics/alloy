@@ -160,56 +160,720 @@ pub struct SessionStore {
     path: PathBuf,
     pub(crate) conn: Connection,
     _ownership: std::sync::Arc<durable::StoreOwnership>,
+    _storage: SecureStorePath,
     epoch: String,
     live: std::collections::HashMap<(String, String), durable::LiveIntent>,
     claim_deadlines: std::collections::HashMap<(String, String), std::time::Instant>,
     pub(crate) artifact_state: Option<std::sync::Arc<crate::artifact::Shared>>,
 }
 
-impl SessionStore {
-    /// Open/create a schema-v2 store with exclusive mutating daemon ownership.
-    pub fn open(path: impl AsRef<Path>) -> HarnessResult<Self> {
-        let requested = path.as_ref();
+#[cfg(unix)]
+fn effective_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid takes no pointers and only observes the current identity.
+    unsafe { geteuid() }
+}
+
+#[cfg(unix)]
+struct PinnedDirectory {
+    file: std::fs::File,
+    name: Option<std::ffi::OsString>,
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+struct ResolvedDirectory {
+    path: PathBuf,
+    anchor_path: PathBuf,
+    anchor: std::fs::File,
+    missing_components: usize,
+}
+
+pub(in crate::store::session_store) struct SecureStorePath {
+    path: PathBuf,
+    #[cfg(unix)]
+    database_name: std::ffi::OsString,
+    #[cfg(unix)]
+    directories: Vec<PinnedDirectory>,
+    #[cfg(unix)]
+    database: Option<std::fs::File>,
+}
+
+#[cfg(unix)]
+fn normalize_absolute(path: &Path) -> HarnessResult<PathBuf> {
+    use std::path::Component;
+
+    let source = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| HarnessError::Store(format!("resolve current directory: {error}")))?
+            .join(path)
+    };
+    let mut normalized = PathBuf::from("/");
+    for component in source.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err(HarnessError::Invalid(
+                        "database path traverses above the filesystem root".into(),
+                    ));
+                }
+            }
+            Component::Normal(name) => normalized.push(name),
+            Component::Prefix(_) => {
+                return Err(HarnessError::Invalid(
+                    "unsupported database path prefix".into(),
+                ));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+#[cfg(unix)]
+fn directory_metadata(
+    directory: &std::fs::File,
+    label: &str,
+) -> HarnessResult<std::fs::Metadata> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = directory
+        .metadata()
+        .map_err(|error| HarnessError::Store(format!("inspect {label}: {error}")))?;
+    if !metadata.is_dir() || metadata.nlink() == 0 {
+        return Err(HarnessError::Store(format!(
+            "{label} must be a linked directory"
+        )));
+    }
+    Ok(metadata)
+}
+
+#[cfg(unix)]
+fn same_object(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(unix)]
+fn trusted_directory_owner(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    metadata.uid() == 0 || metadata.uid() == effective_uid()
+}
+
+#[cfg(unix)]
+fn stable_directory_entry(parent: &std::fs::Metadata, child: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let parent_mode = parent.permissions().mode();
+    trusted_directory_owner(parent)
+        && trusted_directory_owner(child)
+        && (parent_mode & 0o022 == 0
+            || (parent_mode & 0o1000 != 0
+                && child.uid() == effective_uid()
+                && (parent.uid() == 0 || parent.uid() == effective_uid())))
+}
+
+#[cfg(unix)]
+fn open_directory_at(
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+) -> Result<std::fs::File, rustix::io::Errno> {
+    use rustix::fs::{Mode, OFlags, openat};
+
+    openat(
+        parent,
+        Path::new(name),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+}
+
+#[cfg(unix)]
+fn resolve_directory_alias(path: &Path) -> HarnessResult<ResolvedDirectory> {
+    // Resolve existing aliases once, then prove the resolved no-follow walk
+    // reached the same opened object. SQLite only receives the resolved path.
+    let mut existing = path.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::File::open(&existing) {
+            Ok(anchor) => {
+                directory_metadata(&anchor, "existing database path anchor")?;
+                let anchor_path = std::fs::canonicalize(&existing).map_err(|error| {
+                    HarnessError::Store(format!("resolve existing database path anchor: {error}"))
+                })?;
+                let mut resolved = anchor_path.clone();
+                for component in missing.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(ResolvedDirectory {
+                    path: resolved,
+                    anchor_path,
+                    anchor,
+                    missing_components: missing.len(),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let name = existing.file_name().ok_or_else(|| {
+                    HarnessError::Store("no existing database path ancestor".into())
+                })?;
+                missing.push(name.to_os_string());
+                if !existing.pop() {
+                    return Err(HarnessError::Store(
+                        "no existing database path ancestor".into(),
+                    ));
+                }
+            }
+            Err(error) => {
+                return Err(HarnessError::Store(format!(
+                    "open existing database path anchor: {error}"
+                )));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn verify_resolved_anchor(
+    path: &Path,
+    opened: &std::fs::File,
+    resolved: &ResolvedDirectory,
+) -> HarnessResult<()> {
+    if path != resolved.anchor_path {
+        return Ok(());
+    }
+    let alias_metadata = directory_metadata(&resolved.anchor, "database path alias anchor")?;
+    let opened_metadata = directory_metadata(opened, "resolved database path anchor")?;
+    if !same_object(&alias_metadata, &opened_metadata) {
+        return Err(HarnessError::Store(
+            "database path alias changed during descriptor resolution".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+impl SecureStorePath {
+    fn prepare(requested: &Path, alloy_home: Option<&Path>) -> HarnessResult<Self> {
+        use rustix::fs::{Mode, OFlags, mkdirat, open};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let requested_path = normalize_absolute(requested)?;
+        let database_name = requested_path
+            .file_name()
+            .ok_or_else(|| HarnessError::Invalid("database file name required".into()))?
+            .to_os_string();
+        let requested_parent = requested_path
+            .parent()
+            .ok_or_else(|| HarnessError::Invalid("database parent required".into()))?
+            .to_path_buf();
+        let resolved_parent = resolve_directory_alias(&requested_parent)?;
+        let parent_path = resolved_parent.path.clone();
+        let path = parent_path.join(&database_name);
+        let dedicated_parent = alloy_home
+            .map(normalize_absolute)
+            .transpose()?
+            .map(|home| resolve_directory_alias(&home))
+            .transpose()?
+            .and_then(|home| {
+                (home.missing_components == 0)
+                    .then(|| (home.path.join(".alloy"), home.path))
+            });
+
+        let root = std::fs::File::from(
+            open(
+                Path::new("/"),
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| HarnessError::Store(format!("open filesystem root: {error}")))?,
+        );
+        directory_metadata(&root, "filesystem root")?;
+        let mut directories = vec![PinnedDirectory {
+            file: root,
+            name: None,
+            path: PathBuf::from("/"),
+        }];
+        verify_resolved_anchor(
+            Path::new("/"),
+            &directories[0].file,
+            &resolved_parent,
+        )?;
+        let mut current_path = PathBuf::from("/");
+        let components: Vec<_> = parent_path
+            .components()
+            .filter_map(|component| match component {
+                std::path::Component::Normal(name) => Some(name.to_os_string()),
+                _ => None,
+            })
+            .collect();
+
+        for (index, name) in components.iter().enumerate() {
+            let is_store_parent = index + 1 == components.len();
+            let current = directories
+                .last()
+                .expect("filesystem root is always pinned");
+            let current_metadata = directory_metadata(&current.file, "database path ancestor")?;
+            if !trusted_directory_owner(&current_metadata) {
+                return Err(HarnessError::Store(format!(
+                    "database path ancestor {} must be owned by root or the current user",
+                    current.path.display()
+                )));
+            }
+            let mut created = false;
+            let child = match open_directory_at(&current.file, name) {
+                Ok(child) => child,
+                Err(rustix::io::Errno::NOENT) => {
+                    let mode = current_metadata.permissions().mode();
+                    if mode & 0o022 != 0
+                        && !(mode & 0o1000 != 0
+                            && (current_metadata.uid() == 0
+                                || current_metadata.uid() == effective_uid()))
+                    {
+                        return Err(HarnessError::Store(format!(
+                            "database path ancestry is writable by another OS user at {}; choose a stable private parent",
+                            current.path.display()
+                        )));
+                    }
+                    match mkdirat(
+                        &current.file,
+                        Path::new(name),
+                        Mode::RUSR | Mode::WUSR | Mode::XUSR,
+                    ) {
+                        Ok(()) => created = true,
+                        Err(rustix::io::Errno::EXIST) => {}
+                        Err(error) => {
+                            return Err(HarnessError::Store(format!(
+                                "create private database path component: {error}"
+                            )));
+                        }
+                    }
+                    open_directory_at(&current.file, name).map_err(|error| {
+                        HarnessError::Store(format!(
+                            "open created database path component: {error}"
+                        ))
+                    })?
+                }
+                Err(error) => {
+                    return Err(HarnessError::Store(format!(
+                        "open database path component without following links: {error}"
+                    )));
+                }
+            };
+            let before = directory_metadata(&child, "database path component")?;
+            current_path.push(name);
+            if !trusted_directory_owner(&before) {
+                return Err(HarnessError::Store(format!(
+                    "database path ancestor {} must be owned by root or the current user",
+                    current_path.display()
+                )));
+            }
+            if !stable_directory_entry(&current_metadata, &before) {
+                return Err(HarnessError::Store(format!(
+                    "database path ancestry is not stable beneath {}; choose a parent protected from other OS users",
+                    current.path.display()
+                )));
+            }
+            verify_resolved_anchor(&current_path, &child, &resolved_parent)?;
+
+            if is_store_parent && before.uid() != effective_uid() {
+                return Err(HarnessError::Store(format!(
+                    "database parent {} must be owned by the current user",
+                    current_path.display()
+                )));
+            }
+
+            if created {
+                child
+                    .set_permissions(std::fs::Permissions::from_mode(0o700))
+                    .map_err(|error| {
+                        HarnessError::Store(format!(
+                            "set private mode on created database directory: {error}"
+                        ))
+                    })?;
+            } else if is_store_parent && before.permissions().mode() & 0o7777 != 0o700 {
+                let repair_is_dedicated = dedicated_parent.as_ref().is_some_and(
+                    |(dedicated, home)| {
+                        dedicated == &current_path
+                            && home == &current.path
+                            && current_metadata.uid() == effective_uid()
+                    },
+                );
+                if !repair_is_dedicated {
+                    return Err(HarnessError::Store(format!(
+                        "database parent {} must already be current-user-owned mode 0700; secure that custom directory explicitly before retrying",
+                        current_path.display()
+                    )));
+                }
+                child
+                    .set_permissions(std::fs::Permissions::from_mode(0o700))
+                    .map_err(|error| {
+                        HarnessError::Store(format!(
+                            "secure dedicated Alloy database parent: {error}"
+                        ))
+                    })?;
+            }
+
+            let after = directory_metadata(&child, "secured database path component")?;
+            if !same_object(&before, &after) {
+                return Err(HarnessError::Store(
+                    "database directory identity changed while securing it".into(),
+                ));
+            }
+            if is_store_parent
+                && (after.uid() != effective_uid()
+                    || after.permissions().mode() & 0o7777 != 0o700)
+            {
+                return Err(HarnessError::Store(
+                    "database parent must be current-user-owned mode 0700".into(),
+                ));
+            }
+            directories.push(PinnedDirectory {
+                file: child,
+                name: Some(name.clone()),
+                path: current_path.clone(),
+            });
+        }
+
+        if directories.len() == 1 {
+            return Err(HarnessError::Store(
+                "filesystem root cannot be used as the database parent".into(),
+            ));
+        }
+        let storage = Self {
+            path,
+            database_name,
+            directories,
+            database: None,
+        };
+        storage.verify_ancestry()?;
+        Ok(storage)
+    }
+
+    fn directory(&self) -> &std::fs::File {
+        &self
+            .directories
+            .last()
+            .expect("database parent is pinned")
+            .file
+    }
+
+    fn verify_ancestry(&self) -> HarnessResult<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        for (index, directory) in self.directories.iter().enumerate() {
+            let held = directory_metadata(&directory.file, "pinned database path directory")?;
+            if !trusted_directory_owner(&held) {
+                return Err(HarnessError::Store(format!(
+                    "pinned database path ancestor {} is no longer owned by root or the current user",
+                    directory.path.display()
+                )));
+            }
+            if index + 1 == self.directories.len()
+                && (held.uid() != effective_uid()
+                    || held.permissions().mode() & 0o7777 != 0o700)
+            {
+                return Err(HarnessError::Store(
+                    "pinned database parent is no longer current-user-owned mode 0700".into(),
+                ));
+            }
+            if index == 0 {
+                continue;
+            }
+            let parent = &self.directories[index - 1];
+            let parent_metadata = directory_metadata(&parent.file, "pinned database ancestor")?;
+            let reopened = open_directory_at(
+                &parent.file,
+                directory
+                    .name
+                    .as_deref()
+                    .expect("non-root directory has an entry name"),
+            )
+            .map_err(|error| {
+                HarnessError::Store(format!(
+                    "revalidate database path without following links: {error}"
+                ))
+            })?;
+            let named = directory_metadata(&reopened, "named database path directory")?;
+            if !same_object(&held, &named) || !stable_directory_entry(&parent_metadata, &held) {
+                return Err(HarnessError::Store(format!(
+                    "database path ancestry changed or became unstable at {}",
+                    directory.path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn name_with_suffix(&self, suffix: &str) -> std::ffi::OsString {
+        let mut name = self.database_name.clone();
+        name.push(suffix);
+        name
+    }
+
+    fn secure_opened_file(
+        &self,
+        file: std::fs::File,
+        label: &str,
+    ) -> HarnessResult<std::fs::File> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let before = file
+            .metadata()
+            .map_err(|error| HarnessError::Store(format!("inspect {label} handle: {error}")))?;
+        if !before.is_file() || before.nlink() != 1 || before.uid() != effective_uid() {
+            return Err(HarnessError::Store(format!(
+                "{label} must be a current-user-owned regular single-link file"
+            )));
+        }
+        if before.permissions().mode() & 0o7777 != 0o600 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|error| {
+                    HarnessError::Store(format!("set owner-only mode on {label}: {error}"))
+                })?;
+        }
+        let after = file
+            .metadata()
+            .map_err(|error| HarnessError::Store(format!("verify {label} handle: {error}")))?;
+        if !same_object(&before, &after)
+            || !after.is_file()
+            || after.nlink() != 1
+            || after.uid() != effective_uid()
+            || after.permissions().mode() & 0o7777 != 0o600
+        {
+            return Err(HarnessError::Store(format!(
+                "{label} changed or is not owner-only"
+            )));
+        }
+        Ok(file)
+    }
+
+    fn open_existing_private(
+        &self,
+        name: &std::ffi::OsStr,
+        label: &str,
+    ) -> HarnessResult<Option<std::fs::File>> {
+        use rustix::fs::{Mode, OFlags, openat};
+
+        self.verify_ancestry()?;
+        match openat(
+            self.directory(),
+            Path::new(name),
+            OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(file) => {
+                let file = self.secure_opened_file(std::fs::File::from(file), label)?;
+                self.verify_named_file(name, &file, label)?;
+                Ok(Some(file))
+            }
+            Err(rustix::io::Errno::NOENT) => Ok(None),
+            Err(error) => Err(HarnessError::Store(format!(
+                "open {label} without following links: {error}"
+            ))),
+        }
+    }
+
+    fn open_or_create_private(
+        &self,
+        name: &std::ffi::OsStr,
+        label: &str,
+    ) -> HarnessResult<std::fs::File> {
+        use rustix::fs::{Mode, OFlags, openat};
+
+        if let Some(file) = self.open_existing_private(name, label)? {
+            return Ok(file);
+        }
+        let file = match openat(
+            self.directory(),
+            Path::new(name),
+            OFlags::RDWR
+                | OFlags::CREATE
+                | OFlags::EXCL
+                | OFlags::NOFOLLOW
+                | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) {
+            Ok(file) => std::fs::File::from(file),
+            Err(rustix::io::Errno::EXIST) => {
+                return self
+                    .open_existing_private(name, label)?
+                    .ok_or_else(|| HarnessError::Store(format!("{label} disappeared during open")));
+            }
+            Err(error) => {
+                return Err(HarnessError::Store(format!(
+                    "create owner-only {label}: {error}"
+                )));
+            }
+        };
+        let file = self.secure_opened_file(file, label)?;
+        self.verify_named_file(name, &file, label)?;
+        Ok(file)
+    }
+
+    fn verify_named_file(
+        &self,
+        name: &std::ffi::OsStr,
+        held: &std::fs::File,
+        label: &str,
+    ) -> HarnessResult<()> {
+        use rustix::fs::{Mode, OFlags, openat};
+
+        let named = std::fs::File::from(
+            openat(
+                self.directory(),
+                Path::new(name),
+                OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| {
+                HarnessError::Store(format!("revalidate named {label} handle: {error}"))
+            })?,
+        );
+        let held_metadata = held
+            .metadata()
+            .map_err(|error| HarnessError::Store(format!("inspect held {label}: {error}")))?;
+        let named_metadata = named
+            .metadata()
+            .map_err(|error| HarnessError::Store(format!("inspect named {label}: {error}")))?;
+        if !same_object(&held_metadata, &named_metadata) {
+            return Err(HarnessError::Store(format!(
+                "{label} identity changed during descriptor validation"
+            )));
+        }
+        Ok(())
+    }
+
+    fn secure_database(&mut self, create: bool) -> HarnessResult<()> {
+        if self.database.is_none() {
+            let database = if create {
+                Some(self.open_or_create_private(&self.database_name, "database")?)
+            } else {
+                self.open_existing_private(&self.database_name, "database")?
+            };
+            self.database = database;
+        }
+        self.verify_database_identity()
+    }
+
+    fn verify_database_identity(&self) -> HarnessResult<()> {
+        let Some(held) = self.database.as_ref() else {
+            return Ok(());
+        };
+        let named = self
+            .open_existing_private(&self.database_name, "database")?
+            .ok_or_else(|| HarnessError::Store("database disappeared after open".into()))?;
+        let held_metadata = held
+            .metadata()
+            .map_err(|error| HarnessError::Store(format!("inspect held database: {error}")))?;
+        let named_metadata = named
+            .metadata()
+            .map_err(|error| HarnessError::Store(format!("inspect named database: {error}")))?;
+        if !same_object(&held_metadata, &named_metadata) {
+            return Err(HarnessError::Store(
+                "database identity changed after descriptor validation".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn secure_sqlite_files(&self) -> HarnessResult<()> {
+        self.verify_database_identity()?;
+        for (suffix, label) in [
+            ("-journal", "SQLite journal"),
+            ("-wal", "SQLite WAL"),
+            ("-shm", "SQLite shared memory"),
+        ] {
+            let _ = self.open_existing_private(&self.name_with_suffix(suffix), label)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl SecureStorePath {
+    fn prepare(requested: &Path, _alloy_home: Option<&Path>) -> HarnessResult<Self> {
         let name = requested
             .file_name()
             .ok_or_else(|| HarnessError::Invalid("database file name required".into()))?;
         let parent = requested
             .parent()
-            .filter(|p| !p.as_os_str().is_empty())
+            .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent)
-            .map_err(|e| HarnessError::Store(format!("create parent dir: {e}")))?;
+            .map_err(|error| HarnessError::Store(format!("create parent dir: {error}")))?;
         let parent = std::fs::canonicalize(parent)
-            .map_err(|e| HarnessError::Store(format!("canonicalize parent: {e}")))?;
+            .map_err(|error| HarnessError::Store(format!("canonicalize parent: {error}")))?;
         let path = parent.join(name);
         if std::fs::symlink_metadata(&path)
-            .is_ok_and(|m| m.file_type().is_symlink() || !m.is_file())
+            .is_ok_and(|metadata| metadata.file_type().is_symlink() || !metadata.is_file())
         {
             return Err(HarnessError::Invalid(
                 "database must be a regular non-symlink file".into(),
             ));
         }
-        let ownership = durable::owned_file(&path)?;
-        let mut conn = Connection::open(&path)?;
+        Ok(Self {
+            path,
+        })
+    }
+}
+
+impl SecureStorePath {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl SessionStore {
+    /// Open/create a schema-v2 store with exclusive mutating daemon ownership.
+    pub fn open(path: impl AsRef<Path>) -> HarnessResult<Self> {
+        let alloy_home = std::env::var_os("HOME").map(PathBuf::from);
+        Self::open_with_alloy_home(path.as_ref(), alloy_home.as_deref())
+    }
+
+    fn open_with_alloy_home(path: &Path, alloy_home: Option<&Path>) -> HarnessResult<Self> {
+        let mut storage = SecureStorePath::prepare(path, alloy_home)?;
+        #[cfg(unix)]
+        {
+            storage.secure_database(false)?;
+            storage.secure_sqlite_files()?;
+        }
+        let ownership = durable::owned_file(&storage)?;
+        #[cfg(unix)]
+        {
+            storage.secure_database(true)?;
+            storage.secure_sqlite_files()?;
+        }
+        let mut conn = Connection::open(storage.path())?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         durable::migrate(&mut conn)?;
         let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(HarnessError::Store("WAL unavailable".into()));
         }
+        #[cfg(unix)]
+        storage.secure_sqlite_files()?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let epoch: String =
             conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
         let mut store = Self {
-            path,
+            path: storage.path().to_path_buf(),
             conn,
             _ownership: std::sync::Arc::new(ownership),
+            _storage: storage,
             epoch,
             live: std::collections::HashMap::new(),
             claim_deadlines: std::collections::HashMap::new(),
             artifact_state: None,
         };
         store.recover_tools()?;
+        #[cfg(unix)]
+        store._storage.secure_sqlite_files()?;
         Ok(store)
     }
 

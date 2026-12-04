@@ -722,83 +722,57 @@ impl Drop for StoreOwnership {
     }
 }
 
-pub(in crate::store::session_store) fn owned_file(path: &Path) -> HarnessResult<StoreOwnership> {
+pub(in crate::store::session_store) fn owned_file(
+    storage: &SecureStorePath,
+) -> HarnessResult<StoreOwnership> {
     // Ownership must never lock SQLite's database, WAL, or SHM inode.
     // The trusted daemon-owned directory must not be modified by another actor.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() || meta.nlink() != 1 => {
+        storage.verify_database_identity()?;
+        let lock_name = storage.name_with_suffix(".alloy-owner.lock");
+        let file = storage.open_or_create_private(&lock_name, "ownership sidecar")?;
+        file.try_lock().map_err(|error| {
+            HarnessError::Store(format!(
+                "store already owned or OS sidecar lock unavailable: {error}"
+            ))
+        })?;
+        // Never unlink this sidecar on Drop: contenders must always lock one inode.
+        return Ok(StoreOwnership { file });
+    }
+
+    #[cfg(not(unix))]
+    {
+        let mut name = storage.path().as_os_str().to_os_string();
+        name.push(".alloy-owner.lock");
+        let lock_path = PathBuf::from(name);
+        match std::fs::symlink_metadata(&lock_path) {
+            Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
                 return Err(HarnessError::Store(
-                    "database must be a regular single-link file".into(),
+                    "ownership sidecar must be a regular non-symlink file".into(),
                 ));
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(HarnessError::Store(format!(
-                    "inspect database ownership path: {error}"
+                    "inspect ownership sidecar: {error}"
                 )));
             }
         }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        let file = options
+            .open(&lock_path)
+            .map_err(|error| HarnessError::Store(format!("open ownership sidecar: {error}")))?;
+        file.try_lock().map_err(|error| {
+            HarnessError::Store(format!(
+                "store already owned or OS sidecar lock unavailable: {error}"
+            ))
+        })?;
+        // Never unlink this sidecar on Drop: contenders must always lock one inode.
+        Ok(StoreOwnership { file })
     }
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".alloy-owner.lock");
-    let lock_path = PathBuf::from(name);
-    match std::fs::symlink_metadata(&lock_path) {
-        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
-            return Err(HarnessError::Store(
-                "ownership sidecar must be a regular non-symlink file".into(),
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(HarnessError::Store(format!(
-                "inspect ownership sidecar: {error}"
-            )));
-        }
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options
-        .open(&lock_path)
-        .map_err(|error| HarnessError::Store(format!("open ownership sidecar: {error}")))?;
-    let held = file
-        .metadata()
-        .map_err(|error| HarnessError::Store(format!("inspect ownership handle: {error}")))?;
-    let named = std::fs::symlink_metadata(&lock_path).map_err(|error| {
-        HarnessError::Store(format!("inspect named ownership sidecar: {error}"))
-    })?;
-    if !held.is_file() || !named.is_file() || named.file_type().is_symlink() {
-        return Err(HarnessError::Store("invalid ownership sidecar".into()));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if held.nlink() != 1
-            || named.nlink() != 1
-            || held.dev() != named.dev()
-            || held.ino() != named.ino()
-        {
-            return Err(HarnessError::Store(
-                "ownership sidecar is aliased or changed during open".into(),
-            ));
-        }
-    }
-    file.try_lock().map_err(|error| {
-        HarnessError::Store(format!(
-            "store already owned or OS sidecar lock unavailable: {error}"
-        ))
-    })?;
-    // Never unlink this sidecar on Drop: contenders must always lock one inode.
-    Ok(StoreOwnership { file })
 }
 
 pub(in crate::store::session_store) fn migrate(conn: &mut Connection) -> HarnessResult<()> {
@@ -1352,6 +1326,208 @@ INSERT INTO events VALUES(17,'s',1,123,'user.message','{ \"old\": true }','[ \"l
 
     #[test]
     #[cfg(unix)]
+    fn dedicated_session_storage_is_owner_only_and_reopens() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let parent = home.path().join(".alloy");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = parent.join("sessions.sqlite");
+        let mut lock_name = path.as_os_str().to_os_string();
+        lock_name.push(".alloy-owner.lock");
+        let lock_path = PathBuf::from(lock_name);
+
+        let mut store = SessionStore::open_with_alloy_home(&path, Some(home.path())).unwrap();
+        store.create_session("private-session", "fixture").unwrap();
+
+        assert_eq!(
+            std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for private in [
+            path.clone(),
+            lock_path.clone(),
+            PathBuf::from(format!("{}-wal", path.display())),
+            PathBuf::from(format!("{}-shm", path.display())),
+        ] {
+            assert_eq!(
+                std::fs::metadata(private).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        drop(store);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let reopened = SessionStore::open_with_alloy_home(&path, Some(home.path())).unwrap();
+        assert!(reopened.get_session("private-session").unwrap().is_some());
+        assert_eq!(
+            std::fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(reopened.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(lock_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn custom_shared_parent_is_rejected_without_mutation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "ALLOY_SHARED_STORE_PARENT_PROBE";
+        if std::env::var_os(CHILD).is_some() {
+            let error = SessionStore::open("sessions.sqlite")
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains("must already be current-user-owned mode 0700"));
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let unrelated = shared.join("unrelated");
+        std::fs::write(&unrelated, b"unchanged").unwrap();
+        let path = shared.join("sessions.sqlite");
+
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::session_store::durable::receipts::tests::custom_shared_parent_is_rejected_without_mutation",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .current_dir(&shared)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unchanged");
+        assert!(!path.exists());
+        assert!(!PathBuf::from(format!("{}.alloy-owner.lock", path.display())).exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unstable_ancestry_is_rejected_without_touching_objects() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let unstable = dir.path().join("unstable");
+        let private = unstable.join("private");
+        std::fs::create_dir(&unstable).unwrap();
+        std::fs::set_permissions(&unstable, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::fs::create_dir(&private).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let unrelated = private.join("unrelated");
+        std::fs::write(&unrelated, b"unchanged").unwrap();
+        let path = private.join("sessions.sqlite");
+
+        let error = SessionStore::open(&path).err().unwrap().to_string();
+        assert!(error.contains("ancestry is not stable"));
+        assert_eq!(
+            std::fs::metadata(&unstable).unwrap().permissions().mode() & 0o777,
+            0o777
+        );
+        assert_eq!(
+            std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unchanged");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "requires root to construct a real distinct-UID directory fixture"]
+    fn foreign_owned_0755_ancestor_is_rejected_without_creating_files() {
+        use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+
+        const FOREIGN_UID: u32 = 1;
+
+        fn entries(path: &Path) -> Vec<std::ffi::OsString> {
+            let mut entries: Vec<_> = std::fs::read_dir(path)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            entries.sort();
+            entries
+        }
+
+        assert_eq!(
+            effective_uid(),
+            0,
+            "run this ignored regression as root in an isolated multi-UID environment"
+        );
+
+        let fixture = tempfile::tempdir().unwrap();
+        let foreign = fixture.path().join("foreign-owned");
+        let rejected_parent = foreign.join("private");
+        std::fs::create_dir_all(&rejected_parent).unwrap();
+        chown(&foreign, Some(FOREIGN_UID), None).unwrap();
+        std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            &rejected_parent,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        assert_eq!(std::fs::metadata(&foreign).unwrap().uid(), FOREIGN_UID);
+        assert_eq!(
+            std::fs::metadata(&rejected_parent).unwrap().uid(),
+            effective_uid()
+        );
+        let before = entries(&rejected_parent);
+        assert!(before.is_empty());
+
+        let error = SessionStore::open(rejected_parent.join("sessions.sqlite"))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("must be owned by root or the current user"));
+        assert_eq!(entries(&rejected_parent), before);
+
+        let trusted = fixture.path().join("trusted-root");
+        let accepted_parent = trusted.join("private");
+        std::fs::create_dir_all(&accepted_parent).unwrap();
+        std::fs::set_permissions(&trusted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            &accepted_parent,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        assert_eq!(std::fs::metadata(&trusted).unwrap().uid(), 0);
+        let accepted_path = accepted_parent.join("sessions.sqlite");
+        let store = SessionStore::open(&accepted_path).unwrap();
+        assert_eq!(store.path(), accepted_path);
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn ownership_rejects_database_hardlink_alias() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("original.db");
@@ -1381,20 +1557,44 @@ INSERT INTO events VALUES(17,'s',1,123,'user.message','{ \"old\": true }','[ \"l
     }
 
     #[test]
+    #[cfg(unix)]
+    fn sqlite_companion_symlink_is_rejected_before_database_creation() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.sqlite");
+        let target = dir.path().join("unrelated");
+        std::fs::write(&target, b"unchanged").unwrap();
+        let wal = PathBuf::from(format!("{}-wal", path.display()));
+        symlink(&target, &wal).unwrap();
+
+        assert!(SessionStore::open(&path).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+        assert!(std::fs::symlink_metadata(&wal)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!path.exists());
+        assert!(!PathBuf::from(format!("{}.alloy-owner.lock", path.display())).exists());
+    }
+
+    #[test]
     fn ownership_drop_unlocks_with_a_duplicate_descriptor_alive() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("duplicate.db");
-        let owner = owned_file(&path).unwrap();
+        let storage = SecureStorePath::prepare(&path, None).unwrap();
+        let owner = owned_file(&storage).unwrap();
         let duplicate = owner.file.try_clone().unwrap();
-        assert!(owned_file(&path).is_err());
+        assert!(owned_file(&storage).is_err());
         drop(owner);
-        let next = owned_file(&path)
+        let next = owned_file(&storage)
             .expect("logical owner drop must release despite a duplicate descriptor");
-        assert!(owned_file(&path).is_err());
+        assert!(owned_file(&storage).is_err());
         drop(duplicate);
-        assert!(owned_file(&path).is_err());
+        assert!(owned_file(&storage).is_err());
         drop(next);
-        let _reopened = owned_file(&path).expect("replacement owner must release its lock on drop");
+        let _reopened =
+            owned_file(&storage).expect("replacement owner must release its lock on drop");
     }
 }
 
